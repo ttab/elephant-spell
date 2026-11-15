@@ -131,15 +131,17 @@ No database access is on this path. **A spellcheck is served entirely from memor
 | Store | Holds | Authoritative? |
 |---|---|---|
 | `entry`, `rule` tables | The custom dictionary and the pattern rules. | **Yes.** Everything else is derived. |
+| `entity` table | The entities, mirrored from the repository. | Here, yes: replicas load from it. The repository owns the entities themselves. Nothing writes it yet. |
+| `sync_state` table | Positions and cursors of background followers. | Nothing uses it yet. |
 | `eventlog` table | The change feed, one hour deep. | No. A transport, not a record. |
-| In-memory tries, per replica | The working copy that answers every check. | No. Rebuilt from `entry` and `rule` on start. |
+| In-memory tries, per replica | The working copy that answers every check, and one entity index shared by all languages. | No. Rebuilt from `entry`, `rule` and `entity` on start. |
 | Embedded hunspell dictionaries | The base language dictionaries. | Yes, and they ship in the binary — changing one is a release. |
 
 **The eventlog is not a source of truth and nothing may be recovered from it.** It is pruned to an hour precisely because a restarting replica reloads full state and resumes from the newest id; the window only has to outlast lag on a running replica. This is a different thing from elephant-repository's eventlog, which is the platform's durable record — see [`../CONTEXT.md`](../CONTEXT.md).
 
 ## Bootstrap order
 
-1. **Migrations, before the deploy.** `go run ./cmd/setup db migrate` in elephant-platform. The service never migrates itself.
+1. **Migrations, before the deploy.** `go run ./cmd/setup db migrate` in elephant-platform. The service never migrates itself, and a replica whose preload finds a table missing exits: `preload entities: list entities: …` is `schema/009_entity.sql` not having run.
 2. **`COOKIE_KEY_1` in the environment.** Without it the process exits at startup. If this is a first deploy of a version on howdah v0.5.0 or later, provision it *before* rolling, not after the first pod fails.
 3. **The OIDC client must exist** and `callback-url` must be registered as a redirect URI for it. Provider discovery happens during startup, so a wrong `oidc-provider` is a startup failure rather than a login failure.
 4. **Then the replicas.** Each preloads the full dictionary and only reports ready on `/health/ready` once it has; see [A replica does not become ready](#a-replica-does-not-become-ready).
@@ -199,9 +201,9 @@ Every call into hunspell borrows one of the language's handles, and a check with
 
 **The signal:** `/health/ready` on the profiling port answers 500 with `"custom_dictionary": {"ok": false}`, and `health_check_up{name="custom_dictionary"}` reads 0. A rollout stalls with the new pods running but not ready.
 
-The `custom_dictionary` check is required: it passes once the `entry_updater` has preloaded every entry and rule and caught up with the eventlog, and until then the replica is kept out of service, so it never answers checks against a partial dictionary. The preload pages through the tables by key, a few hundred rows at a time, so it should take seconds; a failed preload or initial drain exits the process rather than leaving it unready.
+The `custom_dictionary` check is required: it passes once the `entry_updater` has preloaded every entry, rule and usable entity and caught up with the local eventlog, and until then the replica is kept out of service, so it never answers checks against a partial dictionary. The preload pages through the tables by key, a few hundred rows at a time, so it should take seconds; a failed preload or initial drain exits the process rather than leaving it unready.
 
-**What to do:** a replica that stays unready while running is still reading the tables. Look at Postgres first (slow queries on `entry` or `rule`, a saturated `DB_MAX_CONNS` pool), then the logs for `preload entries`, `preload rules` or `initial eventlog drain` errors, which come with a restart.
+**What to do:** a replica that stays unready while running is still reading the tables. Look at Postgres first (slow queries on `entry`, `rule` or `entity`, a saturated `DB_MAX_CONNS` pool), then the logs for `preload entries`, `preload rules`, `preload entities` or `initial eventlog drain` errors, which come with a restart.
 
 ## What to watch, in order
 
@@ -240,5 +242,5 @@ The `custom_dictionary` check is required: it passes once the `entry_updater` ha
 
 ## Not in place yet
 
-- **Few metrics of this service's own** — the hunspell handle pools only; no eventlog lag, no dictionary size, no spellcheck counters. See [observability.md](observability.md#what-is-missing).
+- **Few metrics of this service's own** — the hunspell handle pools, ignored accepted phrases and the entity index only; no eventlog lag, no dictionary size, no spellcheck counters. See [observability.md](observability.md#what-is-missing).
 - **No incident history.** The catalogue above is read off the code. The first real incident should be written in with its numbers.

@@ -73,6 +73,10 @@ new `spell_hunspell_*` metrics.
   rollback returns the columns to `text` but cannot restore the values it
   mapped, so count them first:
   `SELECT status, count(*) FROM entry GROUP BY 1`, and the same for `rule`.
+- `schema/009_entity.sql` creates the `entity` table, which mirrors the
+  repository's entities, and the generic `sync_state` table. Run it before the
+  deploy: a replica preloads the entity table at startup and exits without
+  it. No maintenance window; both tables are new.
 
 Changes:
 
@@ -122,10 +126,14 @@ Changes:
 - Dependency upgrades: elephantine to v0.32.0, elephant-api to v0.29.2, howdah
   to v0.5.3, pgx to v5.13.0, Connect to v1.21.1, and the rest of the module
   graph to its latest versions.
+- New gauges `spell_entities_loaded{language}` and
+  `spell_entity_names_too_long{language}` report the entities a replica has
+  loaded and their names too long to match. Nothing loads entities yet. See
+  [entities](docs/observability.md#entities).
 - A replica reports ready on `/health/ready` only once it has loaded the
-  custom dictionary and rules, through the new `custom_dictionary` check, so a
-  new pod no longer answers checks without its custom entries during a
-  rollout. See
+  custom dictionary, rules and entities, through the new `custom_dictionary`
+  check, so a new pod no longer answers checks without its custom entries
+  during a rollout. See
   [A replica does not become ready](docs/ops.md#a-replica-does-not-become-ready).
 - The service now refuses to start when a dictionary file is missing, where it
   used to start with a language that accepted no words.

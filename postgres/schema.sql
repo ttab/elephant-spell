@@ -41,6 +41,22 @@ SET default_tablespace = '';
 SET default_table_access_method = heap;
 
 --
+-- Name: entity; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.entity (
+    uuid uuid NOT NULL,
+    type text NOT NULL,
+    language text NOT NULL,
+    title text NOT NULL,
+    names text[] NOT NULL,
+    description text DEFAULT ''::text NOT NULL,
+    usable boolean DEFAULT false NOT NULL,
+    updated timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
 -- Name: entry; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -140,6 +156,25 @@ CREATE TABLE public.schema_version (
 
 
 --
+-- Name: sync_state; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.sync_state (
+    name text NOT NULL,
+    data jsonb NOT NULL,
+    updated timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: entity entity_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.entity
+    ADD CONSTRAINT entity_pkey PRIMARY KEY (uuid);
+
+
+--
 -- Name: entry entry_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -177,6 +212,21 @@ ALTER TABLE ONLY public.rule
 
 ALTER TABLE ONLY public.schema_version
     ADD CONSTRAINT schema_version_pkey PRIMARY KEY (version);
+
+
+--
+-- Name: sync_state sync_state_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.sync_state
+    ADD CONSTRAINT sync_state_pkey PRIMARY KEY (name);
+
+
+--
+-- Name: idx_entity_language; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_entity_language ON public.entity USING btree (language);
 
 
 --

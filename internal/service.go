@@ -64,7 +64,7 @@ const (
 	MaxPageSize = 500
 
 	// ReadyCheckDictionary is the name of the readiness check that passes
-	// once the custom dictionary and rules have been loaded.
+	// once the custom dictionary, rules and entities have been loaded.
 	ReadyCheckDictionary = "custom_dictionary"
 
 	// entryKeyConstraint is the primary key of the entry table, (language,
@@ -180,7 +180,11 @@ func NewApplication(
 		languages[code] = spell
 	}
 
-	metrics, err := NewMetrics(p.Registerer, languages)
+	// One entity index for the whole process, not one per spellchecker:
+	// a check falls back to entities in other languages.
+	entities := NewEntityIndex(p.Logger)
+
+	metrics, err := NewMetrics(p.Registerer, languages, entities)
 	if err != nil {
 		return nil, fmt.Errorf("register metrics: %w", err)
 	}
@@ -215,6 +219,7 @@ func NewApplication(
 		db:         p.Database,
 		q:          postgres.New(p.Database),
 		languages:  languages,
+		entities:   entities,
 		metrics:    metrics,
 		updates:    updates,
 		subscriber: subscriber,
@@ -235,6 +240,9 @@ type Application struct {
 
 	languages map[string]*Spellcheck
 
+	// entities holds every loaded entity, for all languages at once.
+	entities *EntityIndex
+
 	// metrics holds the service's collectors. It is nil in tests that
 	// build an Application by hand.
 	metrics *Metrics
@@ -244,7 +252,8 @@ type Application struct {
 	maxExpansions int
 
 	// loaded is set once the entry updater has preloaded the custom
-	// dictionary and rules and caught up with the eventlog.
+	// dictionary, rules and entities and caught up with the local
+	// eventlog.
 	loaded atomic.Bool
 }
 
@@ -336,11 +345,12 @@ func (a *Application) registerReadyChecks(health *elephantine.HealthServer) {
 	health.AddReadyFunction(ReadyCheckDictionary, a.dictionaryReady)
 }
 
-// dictionaryReady reports whether the custom dictionary and rules have been
-// loaded, the readiness check registered as ReadyCheckDictionary.
+// dictionaryReady reports whether the custom dictionary, rules and entities
+// have been loaded, the readiness check registered as ReadyCheckDictionary.
 func (a *Application) dictionaryReady(_ context.Context) error {
 	if !a.loaded.Load() {
-		return errors.New("the custom dictionary has not been loaded yet")
+		return errors.New(
+			"the custom dictionary and entities have not been loaded yet")
 	}
 
 	return nil
@@ -410,6 +420,11 @@ func (a *Application) runEntryUpdater(ctx context.Context) error {
 		return fmt.Errorf("preload rules: %w", err)
 	}
 
+	err = a.preloadEntities(ctx)
+	if err != nil {
+		return fmt.Errorf("preload entities: %w", err)
+	}
+
 	// Catch up on anything written during startup before settling into the
 	// notify/poll loop.
 	_, cursor, err = a.drainEventlog(ctx, cursor)
@@ -417,7 +432,8 @@ func (a *Application) runEntryUpdater(ctx context.Context) error {
 		return fmt.Errorf("initial eventlog drain: %w", err)
 	}
 
-	// The replica now answers spellchecks with the custom dictionary.
+	// The replica now answers spellchecks with the custom dictionary and
+	// the entities.
 	a.loaded.Store(true)
 
 	ticker := time.NewTicker(eventPollInterval)
@@ -1330,11 +1346,14 @@ func (a *Application) Suggestions(
 	}, nil
 }
 
-// eventKind values distinguish dictionary-word changes from rule changes in the
-// eventlog so the consumer applies each to the right store.
+// eventKind values distinguish dictionary-word, rule and entity changes in
+// the local eventlog so the consumer applies each to the right store. The
+// entry column holds the entry text, the rule id, or the entity uuid (or
+// EntityReloadKey) respectively.
 const (
-	eventKindEntry = "entry"
-	eventKindRule  = "rule"
+	eventKindEntry  = "entry"
+	eventKindRule   = "rule"
+	eventKindEntity = "entity"
 )
 
 // recordChange appends a change to the eventlog and wakes the consumer. It must

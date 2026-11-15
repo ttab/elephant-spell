@@ -8,6 +8,7 @@ import (
 	"database/sql/driver"
 	"fmt"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -95,6 +96,17 @@ func (ns NullEntryStatus) Value() (driver.Value, error) {
 	return string(ns.EntryStatus), nil
 }
 
+type Entity struct {
+	UUID        uuid.UUID
+	Type        string
+	Language    string
+	Title       string
+	Names       []string
+	Description string
+	Usable      bool
+	Updated     pgtype.Timestamptz
+}
+
 type Entry struct {
 	Language       string
 	Entry          string
@@ -139,4 +151,10 @@ type Rule struct {
 
 type SchemaVersion struct {
 	Version int32
+}
+
+type SyncState struct {
+	Name    string
+	Data    []byte
+	Updated pgtype.Timestamptz
 }

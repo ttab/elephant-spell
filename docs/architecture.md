@@ -21,7 +21,7 @@ This document does not cover operating the service — no runbooks, no failure s
 |---|---|---|
 | `server` | HTTP: the three Twirp services, the web UI, and the profiling listener. | `CancelOnQuit` — drains in-flight requests. |
 | `subscriber` | Owns the single `LISTEN` connection and its ping-based health check. | `CancelOnStop` |
-| `entry_updater` | Preloads the dictionary, then follows the eventlog. | `CancelOnStop` |
+| `entry_updater` | Preloads the dictionary and the entities, then follows the local eventlog. | `CancelOnStop` |
 | `eventlog_pruner` | Deletes events past the retention window, under a job lock. | `CancelOnStop` |
 
 The two shutdown signals are not interchangeable. `server` stops on *quit*, which is the later of the two phases: it keeps serving while the background workers are already winding down, so a request in flight still finds a working spellchecker.
@@ -75,6 +75,8 @@ Every mutating RPC — `SetEntry`, `DeleteEntry`, `RenameEntry`, `SetEntryStatus
 
 The lock serialises dictionary writes across the whole fleet. That is affordable here because dictionary edits are a human at a keyboard in the admin UI, not a machine-rate write path; it would not be if entries were ever bulk-loaded through the RPC rather than through the importer.
 
+**Entity events are always written in batches**, by `recordEntityChanges`, never through `recordChange`. An entity sync is a machine writing hundreds of rows at a time, so the batch writer takes the lock once per transaction, inserts every event in one statement, and publishes one notification for the batch. Nothing writes entity rows yet; the entity sync that will is still to come.
+
 The published id is **only a wake-up**. The consumer ignores the payload and reads everything past its own cursor, so a lost or coalesced notification costs latency and never correctness.
 
 ### The read path: `entry_updater`
@@ -86,8 +88,9 @@ One goroutine per replica keeps that replica's in-memory tries in line with the 
   │  1. cursor := GetLastEventID()                           │
   │  2. preloadEntries()   pages of 200 by key, all languages│
   │  3. preloadRules()     pages of 200 by id                │
-  │  4. drainEventlog(cursor)   catch up on startup writes   │
-  │  5. loaded = true      /health/ready passes              │
+  │  4. preloadEntities()  pages of 200 by uuid, usable only │
+  │  5. drainEventlog(cursor)   catch up on startup writes   │
+  │  6. loaded = true      /health/ready passes              │
   └──────────────────────────────────────────────────────────┘
                               │
                               ▼
@@ -101,9 +104,9 @@ One goroutine per replica keeps that replica's in-memory tries in line with the 
 
 **The cursor is read *before* the preload, and that order is the correctness argument.** The preload then sees a database state at least as new as the cursor, so every event up to the cursor is already reflected in what was loaded and only later events need replaying. Reading the cursor after the preload would open a window in which a write lands between the two and is both missed by the preload and skipped by the cursor. Events that land between the two reads are simply replayed, which is harmless — see below.
 
-The preload pages by key — entries after the last `(language, entry)` read, rules after the last id — rather than by offset. With an offset, a row deleted from a page already read would shift the next unread row back onto that page, and no event would bring it back, since nothing about that row changed.
+The preload pages by key — entries after the last `(language, entry)` read, rules after the last id, entities after the last uuid — rather than by offset. With an offset, a row deleted from a page already read would shift the next unread row back onto that page, and no event would bring it back, since nothing about that row changed.
 
-**The replica is not ready until step 5.** `Run` registers a required readiness check, `custom_dictionary`, on the API server's health server, and it fails until the preload and the initial drain have completed, so a replica that is still loading is kept out of service rather than answering checks against a partial dictionary. The check only reads a flag the updater sets, so it competes with request handling for nothing and cannot fail because the replica is busy — the reason it can be required.
+**The replica is not ready until step 6.** `Run` registers a required readiness check, `custom_dictionary`, on the API server's health server, and it fails until the preload of entries, rules and entities and the initial drain have completed, so a replica that is still loading is kept out of service rather than answering checks against a partial dictionary. The check only reads a flag the updater sets, so it competes with request handling for nothing and cannot fail because the replica is busy — the reason it can be required.
 
 `drainEventlog` reads batches of 500 and keeps reading until a short batch tells it the log is exhausted, so a replica that has been unreachable catches up in one drain rather than one event per tick. The whole catch-up counts as a single `Polled` call regardless of backlog.
 
@@ -113,7 +116,13 @@ The preload pages by key — entries after the last `(language, entry)` read, ru
 
 This is what makes the preload/replay overlap safe, and it is why the eventlog can carry only `(language, entry, deleted, kind)` and no payload.
 
-An event for a language this replica has no dictionary for is dropped silently. A rule event goes to the language in the rule's row, not the one recorded on the event, and the rule is taken out of every other language's spellchecker; `SetRule` refuses an update whose language differs from the stored one, so the two only disagree in an event written by an older version.
+An entry or rule event for a language this replica has no dictionary for is dropped silently. An entity event is not: it goes to [the entity index](#the-entity-index), whatever its language. A rule event goes to the language in the rule's row, not the one recorded on the event, and the rule is taken out of every other language's spellchecker; `SetRule` refuses an update whose language differs from the stored one, so the two only disagree in an event written by an older version.
+
+#### Entity events
+
+An entity event has `kind = 'entity'` and carries the entity uuid in the `entry` column, the way a rule event carries its id. It is applied like the other kinds: a delete removes the entity, and an upsert re-reads the row and loads it, or removes the entity when the row is gone or no longer usable. An event whose key is neither a uuid nor `*` is logged and skipped.
+
+**The reserved key `*` reloads a language.** The replica reads every usable entity of the event's language from the `entity` table, builds a new trie from them and the other languages' entities, and swaps it in. A bulk load writes its rows with no event per row and ends with one reload event per language, so it does not put tens of thousands of events into a log that is pruned after an hour.
 
 ### Recovery: when `LISTEN` is quietly dead
 
@@ -201,6 +210,18 @@ Every valid phrase, every accepted phrase and every reported mistake is then hid
 
 Accepted phrases are case-folded where entity names will not be: an accepted phrase only ever removes a flag, so a casing requirement would buy nothing and would stop a sentence-initial acceptance carrying over to the same word mid-sentence. They use the same five-word window as everything else; there is no derived window. `NewAcceptedPhrases` drops a phrase with more words than `MaxPhraseWords` and `Text` counts it in `spell_accepted_ignored_total`, since a client cannot count words the way the segmenter does and refusing would fail every check of the document over one acceptance. The limits a client can check for itself, `MaxAcceptedPhrases` (1000) and `MaxAcceptedPhraseBytes` (512), are refused with `InvalidArgument` on `accepted`. `Suggestions` has no such list; a client must not ask for suggestions on a span it has accepted.
 
+### The entity index
+
+Entities are not held per spellchecker. The process holds one `*EntityIndex` on the `Application`, with the entities of every language in it, because a check falls back to entities in other languages and one copy is smaller than several; [ADR-0004](adr/0004-one-shared-entity-index.md) has the reasoning. An entity whose language has no dictionary in this build is loaded too, as a fallback for the other languages.
+
+The index is a single exact-cased trie from entity name to every entity known by it, since several entities often share a name. There is no case folding and no case-insensitive pair as entries have: an entity name matches only with its stored casing. A name is registered with surrounding whitespace trimmed, and the title is always one of the names.
+
+**Entity names use the same five-word window as everything else**; there is no window derived from the longest name. A name with more words than `MaxPhraseWords` is stored with its entity, but kept out of the trie because no window could match it. It is logged when it is loaded and counted in `spell_entity_names_too_long`, and the entity is still found by its shorter names, if it has any.
+
+Checks take the index's read lock. Writers are serialised by a separate mutex and take the write lock only to change what readers see. A reload builds its new trie while checks go on reading the old one, and holds the write lock only for the swap, so memory holds both tries for the duration. The value under a name is never changed in place, so a lookup result stays valid after the lock is released. As with the entry tries, an emptied key is cleared with `Put(key, nil)`, because `Delete` panics on multi-byte keys in dghubble/trie v0.1.0.
+
+Nothing matches against the index yet. Matching entity names in `Check` and reporting them is a later step.
+
 ### Pattern rules
 
 Rules match token patterns the tries cannot express: number ranges, gaps between words, context-dependent corrections. A pattern compiles to a safe RE2 regex; `{digit}`, `{word}` and `{gap(N)}` are placeholders and **everything else, whitespace included, is matched literally and case-insensitively**. So `{digit}-{digit}` matches `12-15` and not `12 - 15`.
@@ -266,7 +287,9 @@ An unauthenticated or unparseable token is answered `unauthenticated` (401). `pe
 |---|---|
 | `entry` | Custom dictionary entries, keyed by `(language, entry)`. Forms, common mistakes and guards live in a jsonb `data` column. `level` is the `entry_level` enum and `status` the `entry_status` enum (`pending`, `accepted`). |
 | `rule` | Pattern rules, keyed by a sequential id, with `language` indexed. `level` and `status` share the entry table's enums. |
-| `eventlog` | The change feed. `(language, entry, deleted, kind)`; no payload. `kind` routes an event to the word or the rule store — rules used to live on the entry row, and [ADR-0003](adr/0003-rules-live-in-their-own-table.md) says what that cost. |
+| `eventlog` | The local eventlog. `(language, entry, deleted, kind)`; no payload. `kind` routes an event to the word store, the rule store or the entity index — rules used to live on the entry row, and [ADR-0003](adr/0003-rules-live-in-their-own-table.md) says what that cost. |
+| `entity` | Entities mirrored from the repository, keyed by uuid, with `language` indexed. `names` is an array holding the title and the alias titles. Only `usable` rows are loaded; an unpublished entity keeps its row with `usable` false. |
+| `sync_state` | Named jsonb state for background followers, such as a repository eventlog position or a resumable sync cursor. Nothing uses it yet. |
 | `job_lock` | The `eventlog-prune` lock, and any future one. |
 | `schema_version` | tern's migration state. |
 
@@ -276,6 +299,6 @@ Queries are compiled by sqlc from `postgres/queries.sql`. `postgres/entry.go` is
 
 ## Pending work
 
-**Few metrics of its own.** The service's only collector is the hunspell handle pools (`spell_hunspell_*`), beside the pool statistics `main` wires up: everything else on `/metrics` comes from elephantine, the job lock, the FanOut recovery tracker and the Go runtime. There is no counter of spellchecks by language, no gauge of entries or rules loaded per replica, and no measure of eventlog lag — so "is this replica's dictionary current?" is not answerable from monitoring, only from the logs. See [observability.md](observability.md#what-is-missing).
+**Few metrics of its own.** The service's own collectors are the hunspell handle pools (`spell_hunspell_*`), the ignored accepted phrases and the entity index (`spell_entities_loaded`, `spell_entity_names_too_long`), beside the pool statistics `main` wires up: everything else on `/metrics` comes from elephantine, the job lock, the FanOut recovery tracker and the Go runtime. There is no counter of spellchecks by language, no gauge of entries or rules loaded per replica, and no measure of eventlog lag — so "is this replica's dictionary current?" is not answerable from monitoring, only from the logs. See [observability.md](observability.md#what-is-missing).
 
 **Readiness covers startup only.** The `custom_dictionary` check keeps a replica out of service until its first preload and drain are done, but once set it stays set: a replica whose `entry_updater` later fails to drain keeps taking traffic with a stale dictionary.

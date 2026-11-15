@@ -86,6 +86,19 @@ INSERT INTO eventlog(language, entry, deleted, kind)
 VALUES (@language, @entry, @deleted, @kind)
 RETURNING id;
 
+-- InsertEvents appends a batch of events of one kind in a single statement
+-- and returns the highest id drawn, 0 for an empty batch. The arrays are
+-- parallel: one element per event. The caller takes LockEventlog first, once
+-- for the whole batch.
+-- name: InsertEvents :one
+WITH inserted AS (
+     INSERT INTO eventlog(language, entry, deleted, kind)
+     SELECT unnest(@languages::text[]), unnest(@entries::text[]),
+            unnest(@deleted::boolean[]), @kind::text
+     RETURNING id
+)
+SELECT COALESCE(MAX(id), 0)::bigint AS id FROM inserted;
+
 -- name: ReadEventlog :many
 SELECT id, language, entry, deleted, created, kind
 FROM eventlog
@@ -181,3 +194,47 @@ SELECT language, COUNT(*) AS rules,
        COUNT(*) FILTER (WHERE status = 'pending') AS pending
 FROM rule
 GROUP BY language;
+
+-- name: UpsertEntity :exec
+INSERT INTO entity(
+       uuid, type, language, title, names, description, usable, updated
+) VALUES (
+       @uuid, @type, @language, @title, @names, @description, @usable,
+       @updated
+)
+ON CONFLICT (uuid) DO UPDATE SET
+   type = excluded.type,
+   language = excluded.language,
+   title = excluded.title,
+   names = excluded.names,
+   description = excluded.description,
+   usable = excluded.usable,
+   updated = excluded.updated;
+
+-- name: DeleteEntity :exec
+DELETE FROM entity WHERE uuid = @uuid;
+
+-- name: GetEntity :one
+SELECT uuid, type, language, title, names, description, usable, updated
+FROM entity
+WHERE uuid = @uuid;
+
+-- PreloadEntities reads a page of usable entities in uuid order, starting
+-- after the given uuid. Paging by key rather than by offset means a row
+-- deleted on an earlier page cannot shift a later row back across the page
+-- boundary.
+-- name: PreloadEntities :many
+SELECT uuid, type, language, title, names, description, usable, updated
+FROM entity
+WHERE usable AND uuid > @after_uuid
+ORDER BY uuid
+LIMIT sqlc.arg('limit')::bigint;
+
+-- PreloadLanguageEntities is PreloadEntities for a single language, the
+-- table scan behind an entity reload event.
+-- name: PreloadLanguageEntities :many
+SELECT uuid, type, language, title, names, description, usable, updated
+FROM entity
+WHERE usable AND language = @language AND uuid > @after_uuid
+ORDER BY uuid
+LIMIT sqlc.arg('limit')::bigint;

@@ -1,0 +1,7 @@
+# Entities live in one index shared by every language
+
+Entries and rules are held per language: each `*Spellcheck` owns its tries and its rule map, and the local eventlog routes an entry or rule event to the spellchecker of its language, dropping it when this build has no dictionary for that language.
+
+Entities do not follow that pattern. The process holds a single `*EntityIndex` on the `Application`, keyed by exact-cased entity name, with every language's entities in it. Two things force the shape. A check falls back to entities in other languages when its own language has none by a name, so a Swedish check has to see an `en-gb` entity and the entities cannot be partitioned by language. And there is nothing to gain from copying them: under 50k entities, one index is smaller than one per language and takes one lock instead of one per spellchecker.
+
+**Consequence:** an entity event goes to the shared index whatever its language, and it skips the branch that drops events for a language without a dictionary. An entity in such a language is still loaded, because it is a fallback candidate for the other languages. A reload event rebuilds one language's entities into a new trie that holds every language, and swaps it in under the index's write lock. The index needs its own writer lock as well as the read lock, so that it can build the new trie without blocking checks. Something that follows the per-language pattern, such as a new kind of dictionary item, does not belong in this index.

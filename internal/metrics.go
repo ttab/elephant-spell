@@ -14,11 +14,19 @@ const (
 	// labelLanguage is a supported language code, such as "sv-se". The
 	// values are bounded by the embedded dictionaries.
 	labelLanguage = "language"
+
+	// languageOther is the language label value for an entity language
+	// this build has no dictionary for. Entity languages come from the
+	// repository, so they are bucketed rather than passed through.
+	languageOther = "other"
 )
 
 // Metrics holds the collectors the service owns.
 type Metrics struct {
 	Hunspell *hunspellCollector
+
+	// Entities reports the entity index.
+	Entities *entityCollector
 
 	// AcceptedIgnored counts the accepted phrases Text ignored because
 	// they have more words than the phrase window, by language.
@@ -28,14 +36,17 @@ type Metrics struct {
 // NewMetrics registers every collector the service owns with reg.
 func NewMetrics(
 	reg prometheus.Registerer, languages map[string]*Spellcheck,
+	entities *EntityIndex,
 ) (*Metrics, error) {
 	h := elephantine.NewMetricsHelper(reg)
 
 	m := Metrics{
 		Hunspell: newHunspellCollector(languages),
+		Entities: newEntityCollector(languages, entities),
 	}
 
 	h.Collector("hunspell_handles", m.Hunspell)
+	h.Collector("entities", m.Entities)
 
 	h.CounterVec(&m.AcceptedIgnored, prometheus.CounterOpts{
 		Name: "spell_accepted_ignored_total",
@@ -146,6 +157,84 @@ func (c *hunspellCollector) Collect(ch chan<- prometheus.Metric) {
 			{c.createFailures, prometheus.CounterValue, float64(st.CreateFailures)},
 		} {
 			ch <- prometheus.MustNewConstMetric(v.desc, v.kind, v.value, code)
+		}
+	}
+}
+
+// entityCollector reports what the entity index holds, read when the metrics
+// are scraped.
+type entityCollector struct {
+	index *EntityIndex
+	codes []string
+
+	loaded  *prometheus.Desc
+	tooLong *prometheus.Desc
+}
+
+func newEntityCollector(
+	languages map[string]*Spellcheck, index *EntityIndex,
+) *entityCollector {
+	labels := []string{labelLanguage}
+
+	return &entityCollector{
+		index: index,
+		codes: slices.Sorted(maps.Keys(languages)),
+		loaded: prometheus.NewDesc(
+			"spell_entities_loaded",
+			"Usable entities this replica holds, by the entity's language;"+
+				" languages without a dictionary are reported as"+
+				" \"other\". Replicas that disagree for long have not"+
+				" applied the same entity events, and a value that drops"+
+				" to zero after a reload means the entity table is empty"+
+				" for the language.",
+			labels, nil),
+		tooLong: prometheus.NewDesc(
+			"spell_entity_names_too_long",
+			"Names of loaded entities with more words than the phrase"+
+				" window holds. They are never matched as a unit, so the"+
+				" entity is only found by its shorter names, if it has"+
+				" any; the log names each one.",
+			labels, nil),
+	}
+}
+
+// Describe implements prometheus.Collector.
+func (c *entityCollector) Describe(ch chan<- *prometheus.Desc) {
+	for _, d := range []*prometheus.Desc{c.loaded, c.tooLong} {
+		ch <- d
+	}
+}
+
+// Collect implements prometheus.Collector.
+func (c *entityCollector) Collect(ch chan<- prometheus.Metric) {
+	loaded, tooLong := c.index.Counts()
+
+	for _, v := range []struct {
+		desc   *prometheus.Desc
+		counts map[string]int
+	}{
+		{c.loaded, loaded},
+		{c.tooLong, tooLong},
+	} {
+		byLabel := make(map[string]int, len(c.codes)+1)
+
+		for _, code := range c.codes {
+			byLabel[code] = 0
+		}
+
+		byLabel[languageOther] = 0
+
+		for language, n := range v.counts {
+			if _, ok := byLabel[language]; !ok {
+				language = languageOther
+			}
+
+			byLabel[language] += n
+		}
+
+		for _, label := range slices.Sorted(maps.Keys(byLabel)) {
+			ch <- prometheus.MustNewConstMetric(v.desc,
+				prometheus.GaugeValue, float64(byLabel[label]), label)
 		}
 	}
 }

@@ -71,8 +71,20 @@ Reading and applying every event past the cursor until the log is exhausted. A d
 _Avoid_: poll, sync, catch-up (as a noun)
 
 **Preload**:
-The startup pass that loads every current entry and rule from the database as the baseline the eventlog is then replayed onto.
+The startup pass that loads every current entry, rule and usable entity from the database as the baseline the local eventlog is then replayed onto.
 _Avoid_: bootstrap, initial load, warm-up
+
+**Entity**:
+A `core/person`, `core/place` or `core/organisation` document in the repository, reduced to what spellchecking needs: its uuid, its type, its language, its title, its names and a description. Stored in the `entity` table and mirrored from the repository, never edited here, so it is never an entry. Only a usable entity is loaded; an entity whose language has no dictionary is loaded too. Nothing writes entity rows yet: the entity sync that mirrors them is still to come.
+_Avoid_: known entity, tag, concept
+
+**Entity name**:
+One string an entity is known by: its title, or the title of one of its `core/alias` blocks. Matched with its exact casing. A name may belong to more than one entity, and a name with more words than a phrase is stored but never matched as a unit.
+_Avoid_: alias (which is the block type), label
+
+**Entity index**:
+The one `*EntityIndex` a process holds, mapping every loaded entity name to the entities known by it, for all languages at once. Not per spellchecker; see [ADR-0004](docs/adr/0004-one-shared-entity-index.md).
+_Avoid_: entity trie, entity cache
 
 **Spellchecker**:
 The per-language `*Spellcheck`: one hunspell checker, with its pool of handles, four tries, and the compiled rules. One per supported language, per replica.
@@ -107,6 +119,6 @@ Shipped identifiers that disagree with the terms above, recorded rather than ren
 | Identifier | Term | Why it stays |
 |---|---|---|
 | `eventlog` table and channel | Eventlog, in the local sense | Renaming the channel would need every replica restarted in lockstep to avoid a window where publishers and subscribers disagree. |
-| `entry` column on `eventlog` | Holds the *entry text* for word events and the **rule id as text** for rule events | A consequence of one log serving two kinds of item; see [ADR-0002](docs/adr/0002-rules-keyed-by-id.md). |
+| `entry` column on `eventlog` | Holds the *entry text* for word events, the **rule id as text** for rule events, and the **entity uuid**, or `*` to reload a language, for entity events | A consequence of one log serving several kinds of item; see [ADR-0002](docs/adr/0002-rules-keyed-by-id.md). |
 | `ListEntriesRequest.query` | Was `prefix` until v1.5.0, when the search stopped being prefix-only | Already renamed once; the current name is correct. |
 | `CustomEntry.case_sensitive` | Entry, case sensitivity | Field on the shipped protobuf message. |

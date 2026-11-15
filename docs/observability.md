@@ -17,12 +17,13 @@ This document does not tell you what to do when a number is wrong — that is [`
 
 `/metrics` is on the profiling listener, port **1081** by default, not on the API port.
 
-**Almost every series this service exposes is registered by a library, not by this repository.** `main` passes `prometheus.DefaultRegisterer` down to `internal`, whose `NewMetrics` registers the service's only collectors of its own, the hunspell handle pools and the count of ignored accepted phrases; `main` registers elephantine's pool statistics collector for each database pool it opens. That is a gap rather than a design choice; see [What is missing](#what-is-missing) at the end, and read the rest of this document knowing that apart from the handle pools nothing here measures spellchecking.
+**Almost every series this service exposes is registered by a library, not by this repository.** `main` passes `prometheus.DefaultRegisterer` down to `internal`, whose `NewMetrics` registers the service's only collectors of its own, the hunspell handle pools, the count of ignored accepted phrases and the entity index; `main` registers elephantine's pool statistics collector for each database pool it opens. That is a gap rather than a design choice; see [What is missing](#what-is-missing) at the end, and read the rest of this document knowing that apart from the handle pools nothing here measures spellchecking.
 
 | Source | Series |
 |---|---|
 | `internal.NewMetrics`, read from each language's `hunspell.Checker` at scrape time | `spell_hunspell_*` |
 | `internal.NewMetrics`, counted by `Text` | `spell_accepted_ignored_total` |
+| `internal.NewMetrics`, read from the entity index at scrape time | `spell_entities_loaded`, `spell_entity_names_too_long` |
 | `elephantine` service options: the Twirp hooks and the Connect interceptor, which share one set of collectors | `rpc_*` |
 | `elephantine.ErrGroup` | `task_restarts_total` |
 | `elephantine/pg` FanOut recovery | `pg_fanout_eventlog_*` |
@@ -57,6 +58,13 @@ Every series carries a `language` label, one value per embedded dictionary (`sv-
 
 - `spell_accepted_ignored_total{language}` — accepted phrases `Text` ignored because they have more than five words, so the phrase window cannot match them as a unit; their words are still checked one by one. **Zero is the expected value.** A steady rate is a client accepting longer spans than spell can honour, and its users seeing words they accepted flagged again. It is a client problem, not a service one; see [accepted phrases](architecture.md#accepted-phrases).
 
+## Entities
+
+Both series carry a `language` label: one value per embedded dictionary, plus `other` for every entity language this build has no dictionary for. Entity languages come from the repository, so they are bucketed rather than passed through. Every series is reported, at zero when the index holds nothing for it.
+
+- `spell_entities_loaded{language}` — usable entities this replica holds in [the entity index](architecture.md#the-entity-index). **Replicas should agree**; one that disagrees with the others for longer than a drain has missed entity events, and a restart reloads it from the `entity` table. A drop to zero after a reload event means the table holds no usable entities for the language. Nothing writes entities yet, so zero everywhere is the expected value until the entity sync arrives.
+- `spell_entity_names_too_long{language}` — names of loaded entities with more than five words, which the phrase window can never match. The log has a line naming each one when it is loaded. A non-zero value is not an error: the entity is still found by its shorter names, if it has any.
+
 ## Eventlog fanout
 
 **The signal that the dictionary is going stale on a replica is `pg_fanout_eventlog_poll_saved_streak`, and it is the most important number in this document.**
@@ -89,7 +97,7 @@ Every series carries a `pool` label: `main` is the pool queries run on, and `pub
 
 ## Health
 
-- `health_check_up{name="custom_dictionary"}` — 1 once the replica has preloaded the custom dictionary and rules and caught up with the eventlog, 0 before that. It is a required check, so `/health/ready` fails while it is 0 and the replica gets no traffic; it only reads a flag, so it cannot fail because the replica is busy. A replica that stays at 0 is stuck in its preload; see [A replica does not become ready](ops.md#a-replica-does-not-become-ready). It never goes back to 0 once set, so **do not read it as dictionary freshness**: a dictionary that has stopped updating after startup produces no health-check signal at all. See [What is missing](#what-is-missing).
+- `health_check_up{name="custom_dictionary"}` — 1 once the replica has preloaded the custom dictionary, rules and entities and caught up with the local eventlog, 0 before that. It is a required check, so `/health/ready` fails while it is 0 and the replica gets no traffic; it only reads a flag, so it cannot fail because the replica is busy. A replica that stays at 0 is stuck in its preload; see [A replica does not become ready](ops.md#a-replica-does-not-become-ready). It never goes back to 0 once set, so **do not read it as dictionary freshness**: a dictionary that has stopped updating after startup produces no health-check signal at all. See [What is missing](#what-is-missing).
 - `health_check_up{name="api_liveness"}` — registered by elephantine: the API listener answers `/health/alive`.
 
 ## Runtime
@@ -102,7 +110,7 @@ The Go and process collectors are the usual set, with one reading that is specif
 
 This is the honest list, and it is long enough to matter when reading everything above.
 
-**Little measures spellchecking.** The hunspell handle pools say whether checks are queueing for hunspell, but there is no counter of checks by language, no histogram of matches per request, no gauge of entries or rules loaded. `rpc_duration_seconds` on `Check/Text` is the only evidence that the core of the service works at all.
+**Little measures spellchecking.** The hunspell handle pools say whether checks are queueing for hunspell, but there is no counter of checks by language, no histogram of matches per request, no gauge of entries or rules loaded; only the entity index reports its size. `rpc_duration_seconds` on `Check/Text` is the only evidence that the core of the service works at all.
 
 **Nothing measures dictionary freshness.** The eventlog cursor a replica has reached is not exported, and neither is the newest event id in the database, so **eventlog lag — the one number that answers "is this replica serving the current dictionary?" — cannot be computed from metrics.** `pg_fanout_eventlog_poll_saved_streak` says the notification path is broken; it does not say how far behind a replica is, and it reads zero for a replica whose `entry_updater` is failing to drain for some other reason, because a failed drain relays nothing to count.
 

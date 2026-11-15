@@ -13,6 +13,7 @@ import (
 	"time"
 
 	connect "connectrpc.com/connect"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
@@ -190,13 +191,16 @@ func TestPreloadPagesByKey(t *testing.T) {
 }
 
 // TestDictionaryReadiness checks that the readiness check fails until the
-// entry updater has preloaded the custom dictionary, and that once it passes
-// the stored entries are loaded.
+// entry updater has preloaded the custom dictionary and the entities, and
+// that once it passes the stored entries and entities are loaded.
 func TestDictionaryReadiness(t *testing.T) {
 	pool := robustnessDB(t)
 	q := postgres.New(pool)
 
 	storeEntry(t, q, "till exempel", "tex")
+
+	entity := uuid.New()
+	storeEntity(t, q, entity, "en-gb", "Marjorie Taylor Greene", true)
 
 	check := newCasingCheck(t)
 	logger := slog.New(slog.DiscardHandler)
@@ -206,6 +210,7 @@ func TestDictionaryReadiness(t *testing.T) {
 		db:        pool,
 		q:         q,
 		languages: map[string]*Spellcheck{"sv-se": check},
+		entities:  NewEntityIndex(logger),
 		updates:   pg.NewFanOut[int64](EventlogChannel),
 
 		maxExpansions: DefaultMaxExpansions,
@@ -275,6 +280,8 @@ func TestDictionaryReadiness(t *testing.T) {
 
 	got := misspelledTexts(t, check, "Det var tex så.", true)
 	wantSuggestions(t, got, "tex", "till exempel")
+
+	wantLookup(t, app.entities, "Marjorie Taylor Greene", entity)
 }
 
 // TestPageWindow checks the paging of the list RPCs: negative pages are

@@ -192,10 +192,10 @@ func (a *Application) drainEventlog(
 }
 
 // applyEvent brings the relevant spellchecker in line with a single eventlog
-// entry, routing by kind to the word or rule store. Deletes remove the item;
-// for upserts the current row is read and added — and if it has since been
-// removed, the item is dropped too, so replaying events is idempotent
-// regardless of ordering.
+// entry, routing by kind to the word or rule store or the entity index.
+// Deletes remove the item; for upserts the current row is read and added —
+// and if it has since been removed, the item is dropped too, so replaying
+// events is idempotent regardless of ordering.
 func (a *Application) applyEvent(
 	ctx context.Context, e postgres.Eventlog,
 ) error {
@@ -203,6 +203,13 @@ func (a *Application) applyEvent(
 	// the rule event finds its own spellchecker.
 	if e.Kind == eventKindRule {
 		return a.applyRuleEvent(ctx, e)
+	}
+
+	// Entities go to the one shared index whatever their language, a
+	// language without a dictionary included: they are fallback
+	// candidates for checks in the other languages.
+	if e.Kind == eventKindEntity {
+		return a.applyEntityEvent(ctx, e)
 	}
 
 	spell, ok := a.languages[e.Language]

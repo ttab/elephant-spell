@@ -8,8 +8,18 @@ package postgres
 import (
 	"context"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const deleteEntity = `-- name: DeleteEntity :exec
+DELETE FROM entity WHERE uuid = $1
+`
+
+func (q *Queries) DeleteEntity(ctx context.Context, argUuid uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteEntity, argUuid)
+	return err
+}
 
 const deleteEntry = `-- name: DeleteEntry :exec
 DELETE FROM entry
@@ -39,6 +49,28 @@ func (q *Queries) DeleteRule(ctx context.Context, id int64) (string, error) {
 	var language string
 	err := row.Scan(&language)
 	return language, err
+}
+
+const getEntity = `-- name: GetEntity :one
+SELECT uuid, type, language, title, names, description, usable, updated
+FROM entity
+WHERE uuid = $1
+`
+
+func (q *Queries) GetEntity(ctx context.Context, argUuid uuid.UUID) (Entity, error) {
+	row := q.db.QueryRow(ctx, getEntity, argUuid)
+	var i Entity
+	err := row.Scan(
+		&i.UUID,
+		&i.Type,
+		&i.Language,
+		&i.Title,
+		&i.Names,
+		&i.Description,
+		&i.Usable,
+		&i.Updated,
+	)
+	return i, err
 }
 
 const getEntry = `-- name: GetEntry :one
@@ -124,6 +156,39 @@ func (q *Queries) InsertEvent(ctx context.Context, arg InsertEventParams) (int64
 	row := q.db.QueryRow(ctx, insertEvent,
 		arg.Language,
 		arg.Entry,
+		arg.Deleted,
+		arg.Kind,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const insertEvents = `-- name: InsertEvents :one
+WITH inserted AS (
+     INSERT INTO eventlog(language, entry, deleted, kind)
+     SELECT unnest($1::text[]), unnest($2::text[]),
+            unnest($3::boolean[]), $4::text
+     RETURNING id
+)
+SELECT COALESCE(MAX(id), 0)::bigint AS id FROM inserted
+`
+
+type InsertEventsParams struct {
+	Languages []string
+	Entries   []string
+	Deleted   []bool
+	Kind      string
+}
+
+// InsertEvents appends a batch of events of one kind in a single statement
+// and returns the highest id drawn, 0 for an empty batch. The arrays are
+// parallel: one element per event. The caller takes LockEventlog first, once
+// for the whole batch.
+func (q *Queries) InsertEvents(ctx context.Context, arg InsertEventsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, insertEvents,
+		arg.Languages,
+		arg.Entries,
 		arg.Deleted,
 		arg.Kind,
 	)
@@ -377,6 +442,52 @@ func (q *Queries) LockEventlog(ctx context.Context) error {
 	return err
 }
 
+const preloadEntities = `-- name: PreloadEntities :many
+SELECT uuid, type, language, title, names, description, usable, updated
+FROM entity
+WHERE usable AND uuid > $1
+ORDER BY uuid
+LIMIT $2::bigint
+`
+
+type PreloadEntitiesParams struct {
+	AfterUuid uuid.UUID
+	Limit     int64
+}
+
+// PreloadEntities reads a page of usable entities in uuid order, starting
+// after the given uuid. Paging by key rather than by offset means a row
+// deleted on an earlier page cannot shift a later row back across the page
+// boundary.
+func (q *Queries) PreloadEntities(ctx context.Context, arg PreloadEntitiesParams) ([]Entity, error) {
+	rows, err := q.db.Query(ctx, preloadEntities, arg.AfterUuid, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Entity
+	for rows.Next() {
+		var i Entity
+		if err := rows.Scan(
+			&i.UUID,
+			&i.Type,
+			&i.Language,
+			&i.Title,
+			&i.Names,
+			&i.Description,
+			&i.Usable,
+			&i.Updated,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const preloadEntries = `-- name: PreloadEntries :many
 SELECT language, entry, status, description, common_mistakes, level, data,
        updated, updated_by
@@ -414,6 +525,51 @@ func (q *Queries) PreloadEntries(ctx context.Context, arg PreloadEntriesParams) 
 			&i.Data,
 			&i.Updated,
 			&i.UpdatedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const preloadLanguageEntities = `-- name: PreloadLanguageEntities :many
+SELECT uuid, type, language, title, names, description, usable, updated
+FROM entity
+WHERE usable AND language = $1 AND uuid > $2
+ORDER BY uuid
+LIMIT $3::bigint
+`
+
+type PreloadLanguageEntitiesParams struct {
+	Language  string
+	AfterUuid uuid.UUID
+	Limit     int64
+}
+
+// PreloadLanguageEntities is PreloadEntities for a single language, the
+// table scan behind an entity reload event.
+func (q *Queries) PreloadLanguageEntities(ctx context.Context, arg PreloadLanguageEntitiesParams) ([]Entity, error) {
+	rows, err := q.db.Query(ctx, preloadLanguageEntities, arg.Language, arg.AfterUuid, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Entity
+	for rows.Next() {
+		var i Entity
+		if err := rows.Scan(
+			&i.UUID,
+			&i.Type,
+			&i.Language,
+			&i.Title,
+			&i.Names,
+			&i.Description,
+			&i.Usable,
+			&i.Updated,
 		); err != nil {
 			return nil, err
 		}
@@ -710,4 +866,46 @@ func (q *Queries) UpdateRule(ctx context.Context, arg UpdateRuleParams) (string,
 	var language string
 	err := row.Scan(&language)
 	return language, err
+}
+
+const upsertEntity = `-- name: UpsertEntity :exec
+INSERT INTO entity(
+       uuid, type, language, title, names, description, usable, updated
+) VALUES (
+       $1, $2, $3, $4, $5, $6, $7,
+       $8
+)
+ON CONFLICT (uuid) DO UPDATE SET
+   type = excluded.type,
+   language = excluded.language,
+   title = excluded.title,
+   names = excluded.names,
+   description = excluded.description,
+   usable = excluded.usable,
+   updated = excluded.updated
+`
+
+type UpsertEntityParams struct {
+	UUID        uuid.UUID
+	Type        string
+	Language    string
+	Title       string
+	Names       []string
+	Description string
+	Usable      bool
+	Updated     pgtype.Timestamptz
+}
+
+func (q *Queries) UpsertEntity(ctx context.Context, arg UpsertEntityParams) error {
+	_, err := q.db.Exec(ctx, upsertEntity,
+		arg.UUID,
+		arg.Type,
+		arg.Language,
+		arg.Title,
+		arg.Names,
+		arg.Description,
+		arg.Usable,
+		arg.Updated,
+	)
+	return err
 }

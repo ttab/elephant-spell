@@ -2,6 +2,7 @@ package internal
 
 import (
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -234,7 +235,8 @@ func TestTextAccepted(t *testing.T) {
 	reg := prometheus.NewPedanticRegistry()
 	languages := map[string]*Spellcheck{"sv-se": newCasingCheck(t)}
 
-	metrics, err := NewMetrics(reg, languages)
+	metrics, err := NewMetrics(reg, languages,
+		NewEntityIndex(slog.New(slog.DiscardHandler)))
 	if err != nil {
 		t.Fatalf("register metrics: %v", err)
 	}

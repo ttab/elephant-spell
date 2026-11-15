@@ -76,6 +76,13 @@ new `spell_hunspell_*` metrics.
 
 Changes:
 
+- `Text` honours `TextRequest.accepted`: the words and phrases listed there
+  are not reported in any of the request's texts, hide shorter overlapping
+  corrections, and are kept from hunspell, matched case-insensitively. At most
+  1000 phrases of 512 bytes are allowed; a phrase over five words is ignored
+  and counted in `spell_accepted_ignored_total`. A client must not call
+  `Suggestions` for a span it has accepted. See
+  [accepted phrases](docs/architecture.md#accepted-phrases).
 - Entries that share a key no longer overwrite each other: two entries with
   the same common mistake both suggest, an entry named after another entry's
   form target no longer wipes that entry, and entries that differ only in case

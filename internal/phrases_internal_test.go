@@ -221,7 +221,7 @@ func checkLarge(
 ) *spell.MisspelledEntry {
 	t.Helper()
 
-	res, err := check.Check(t.Context(), input, true, customOnly)
+	res, err := check.Check(t.Context(), input, true, customOnly, nil)
 	if err != nil {
 		t.Fatalf("check %d bytes: %v", len(input), err)
 	}

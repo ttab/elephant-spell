@@ -41,7 +41,7 @@ func TestSpellcheckCaseFolding(t *testing.T) {
 	suggestionFor := func(input string) string {
 		t.Helper()
 
-		res, err := check.Check(t.Context(), input, true, true)
+		res, err := check.Check(t.Context(), input, true, true, nil)
 		test.Mustf(t, err, "spellcheck")
 
 		for _, e := range res.Entries {

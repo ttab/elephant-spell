@@ -105,7 +105,8 @@ The notification carries an id that nobody reads as data. **Losing a notificatio
                               └── hunspell            ← skipped if custom_only
                               ▼
                         longest match wins,
-                        context guards applied
+                        context guards applied,
+                        accepted phrases dropped
 ```
 
 No database access is on this path. **A spellcheck is served entirely from memory**, which is why the serving half survives a database outage and why a replica's answers are only as current as its last successful drain.

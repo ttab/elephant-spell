@@ -180,7 +180,7 @@ func NewApplication(
 		languages[code] = spell
 	}
 
-	_, err = NewMetrics(p.Registerer, languages)
+	metrics, err := NewMetrics(p.Registerer, languages)
 	if err != nil {
 		return nil, fmt.Errorf("register metrics: %w", err)
 	}
@@ -215,6 +215,7 @@ func NewApplication(
 		db:         p.Database,
 		q:          postgres.New(p.Database),
 		languages:  languages,
+		metrics:    metrics,
 		updates:    updates,
 		subscriber: subscriber,
 
@@ -233,6 +234,10 @@ type Application struct {
 	subscriber *pg.Subscriber
 
 	languages map[string]*Spellcheck
+
+	// metrics holds the service's collectors. It is nil in tests that
+	// build an Application by hand.
+	metrics *Metrics
 
 	// maxExpansions is the most strings an entry's common mistakes may
 	// expand to.
@@ -1239,6 +1244,11 @@ func (a *Application) Text(
 			"unsupported language %q", req.Language)
 	}
 
+	accepted, err := a.acceptedArgument(langCode, req.Accepted)
+	if err != nil {
+		return nil, err
+	}
+
 	res := spell.TextResponse{
 		Misspelled: make([]*spell.Misspelled, len(req.Text)),
 	}
@@ -1250,7 +1260,8 @@ func (a *Application) Text(
 			return nil, fmt.Errorf("spellcheck text %d: %w", i+1, err)
 		}
 
-		m, err := lang.Check(ctx, req.Text[i], req.Suggestions, req.CustomOnly)
+		m, err := lang.Check(ctx, req.Text[i], req.Suggestions,
+			req.CustomOnly, accepted)
 		if err != nil {
 			return nil, fmt.Errorf(
 				"spellcheck text %d: %w", i+1, err)
@@ -1260,6 +1271,31 @@ func (a *Application) Text(
 	}
 
 	return &res, nil
+}
+
+// acceptedArgument builds the accepted phrases of a TextRequest, refusing a
+// list over the limits with InvalidArgument. Phrases too long for the phrase
+// window are ignored and counted per language.
+func (a *Application) acceptedArgument(
+	language string, phrases []string,
+) (*AcceptedPhrases, error) {
+	accepted, ignored, err := NewAcceptedPhrases(phrases)
+
+	var limitErr *AcceptedLimitError
+
+	switch {
+	case errors.As(err, &limitErr):
+		return nil, rpc.InvalidArgument("accepted", limitErr.Error())
+	case err != nil:
+		return nil, fmt.Errorf("read accepted phrases: %w", err)
+	}
+
+	if ignored > 0 && a.metrics != nil {
+		a.metrics.AcceptedIgnored.WithLabelValues(language).
+			Add(float64(ignored))
+	}
+
+	return accepted, nil
 }
 
 // Suggestions implements spell.Check.

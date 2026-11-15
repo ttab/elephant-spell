@@ -360,6 +360,22 @@ func TestAPI(t *testing.T) {
 
 				return err
 			}},
+			{"check too many accepted phrases", func() error {
+				_, err := stack.Check.Text(ctx, &spellapi.TextRequest{
+					Language: "sv-se", Text: []string{"hej"},
+					Accepted: make([]string, 1001),
+				})
+
+				return err
+			}},
+			{"check accepted phrase too long", func() error {
+				_, err := stack.Check.Text(ctx, &spellapi.TextRequest{
+					Language: "sv-se", Text: []string{"hej"},
+					Accepted: []string{strings.Repeat("a", 513)},
+				})
+
+				return err
+			}},
 			{"list rules unknown status", func() error {
 				_, err := stack.Rules.ListRules(ctx,
 					&spellapi.ListRulesRequest{Status: "approved"})
@@ -372,6 +388,41 @@ func TestAPI(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				assertCode(t, tc.call(), connect.CodeInvalidArgument)
 			})
+		}
+	})
+
+	t.Run("accepted_phrases", func(t *testing.T) {
+		texts := []string{"Vi träffade Zlorp Blargson.", "Sedan kom zlorp blargson."}
+
+		reported := func(accepted []string) []string {
+			res, err := stack.Check.Text(ctx, &spellapi.TextRequest{
+				Language: "sv-se",
+				Text:     texts,
+				Accepted: accepted,
+			})
+			if err != nil {
+				t.Fatalf("spellcheck: %v", err)
+			}
+
+			var out []string
+
+			for _, m := range res.Misspelled {
+				for _, e := range m.Entries {
+					out = append(out, strings.ToLower(e.Text))
+				}
+			}
+
+			return out
+		}
+
+		if got := reported(nil); !slices.Contains(got, "zlorp") {
+			t.Fatalf("precondition: zlorp should be reported, got %v", got)
+		}
+
+		// One list applies to every text, whatever the casing.
+		got := reported([]string{"ZLORP BLARGSON"})
+		if slices.Contains(got, "zlorp") || slices.Contains(got, "blargson") {
+			t.Errorf("accepted phrase still reported: %v", got)
 		}
 	})
 

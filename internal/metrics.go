@@ -19,6 +19,10 @@ const (
 // Metrics holds the collectors the service owns.
 type Metrics struct {
 	Hunspell *hunspellCollector
+
+	// AcceptedIgnored counts the accepted phrases Text ignored because
+	// they have more words than the phrase window, by language.
+	AcceptedIgnored *prometheus.CounterVec
 }
 
 // NewMetrics registers every collector the service owns with reg.
@@ -32,6 +36,15 @@ func NewMetrics(
 	}
 
 	h.Collector("hunspell_handles", m.Hunspell)
+
+	h.CounterVec(&m.AcceptedIgnored, prometheus.CounterOpts{
+		Name: "spell_accepted_ignored_total",
+		Help: "Accepted phrases a check ignored because they have more" +
+			" words than the phrase window holds, so they cannot be" +
+			" matched as a unit. Their words are still checked one by" +
+			" one. A steady rate means a client is accepting spans" +
+			" longer than spell can honour.",
+	}, []string{labelLanguage})
 
 	err := h.Err()
 	if err != nil {

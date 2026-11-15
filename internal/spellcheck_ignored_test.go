@@ -40,7 +40,7 @@ func TestSpellcheckIgnoresContactDetails(t *testing.T) {
 		"Ring 0720-349665 eller +46 8 692 27 00. Mejla name@example.com "+
 			"eller anmäl dig på https://forms.gle/ouiwJ6gJapE98Rru5, "+
 			"www.tt.se eller forms.gle/abc. År 2o24 kommer 12-15 persnoer.",
-		true, false)
+		true, false, nil)
 	test.Mustf(t, err, "spellcheck")
 
 	headOfHunspellSuggestions(result)

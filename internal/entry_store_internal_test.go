@@ -15,7 +15,7 @@ func misspelledTexts(
 ) map[string][]string {
 	t.Helper()
 
-	res, err := check.Check(t.Context(), input, true, customOnly)
+	res, err := check.Check(t.Context(), input, true, customOnly, nil)
 	if err != nil {
 		t.Fatalf("check %q: %v", input, err)
 	}
@@ -113,7 +113,7 @@ func TestEntriesSharingAMistake(t *testing.T) {
 		Level: postgres.EntryLevelError, Status: "pending",
 	})
 
-	res, err := check.Check(t.Context(), "en qqq här", true, true)
+	res, err := check.Check(t.Context(), "en qqq här", true, true, nil)
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}

@@ -17,11 +17,12 @@ This document does not tell you what to do when a number is wrong — that is [`
 
 `/metrics` is on the profiling listener, port **1081** by default, not on the API port.
 
-**Almost every series this service exposes is registered by a library, not by this repository.** `main` passes `prometheus.DefaultRegisterer` down to `internal`, whose `NewMetrics` registers the service's only collector of its own, the hunspell handle pools; `main` registers elephantine's pool statistics collector for each database pool it opens. That is a gap rather than a design choice; see [What is missing](#what-is-missing) at the end, and read the rest of this document knowing that apart from the handle pools nothing here measures spellchecking.
+**Almost every series this service exposes is registered by a library, not by this repository.** `main` passes `prometheus.DefaultRegisterer` down to `internal`, whose `NewMetrics` registers the service's only collectors of its own, the hunspell handle pools and the count of ignored accepted phrases; `main` registers elephantine's pool statistics collector for each database pool it opens. That is a gap rather than a design choice; see [What is missing](#what-is-missing) at the end, and read the rest of this document knowing that apart from the handle pools nothing here measures spellchecking.
 
 | Source | Series |
 |---|---|
 | `internal.NewMetrics`, read from each language's `hunspell.Checker` at scrape time | `spell_hunspell_*` |
+| `internal.NewMetrics`, counted by `Text` | `spell_accepted_ignored_total` |
 | `elephantine` service options: the Twirp hooks and the Connect interceptor, which share one set of collectors | `rpc_*` |
 | `elephantine.ErrGroup` | `task_restarts_total` |
 | `elephantine/pg` FanOut recovery | `pg_fanout_eventlog_*` |
@@ -51,6 +52,10 @@ Every series carries a `language` label, one value per embedded dictionary (`sv-
 - `spell_hunspell_handle_wait_seconds_total` — the total time spent waiting. Divided by the waits rate it is the average wait per waiting call.
 - `spell_hunspell_handle_canceled_waits_total` — calls whose request ended before a handle came free. A rate here is callers timing out on the queue.
 - `spell_hunspell_handle_create_failures_total` — failed attempts to load another handle. **It should never move**: the dictionaries are embedded, so a failure is the temp directory being full or unwritable, and the language is stuck below its maximum pool size.
+
+## Accepted phrases
+
+- `spell_accepted_ignored_total{language}` — accepted phrases `Text` ignored because they have more than five words, so the phrase window cannot match them as a unit; their words are still checked one by one. **Zero is the expected value.** A steady rate is a client accepting longer spans than spell can honour, and its users seeing words they accepted flagged again. It is a client problem, not a service one; see [accepted phrases](architecture.md#accepted-phrases).
 
 ## Eventlog fanout
 

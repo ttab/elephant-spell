@@ -19,6 +19,10 @@ them. A number range such as `12-15` or `08-12` is still a number range, so a
 rule on `{digit}-{digit}` keeps working there, and a word that mixes letters
 and digits, like `2o24`, is still checked.
 
+Words and phrases you accept in the article editor are not flagged again in
+that article, whatever their casing, but spell does not remember them. To keep
+a word from being flagged anywhere, add it to the [dictionary](dictionaries.md).
+
 ## Moderation
 
 Both words and rules carry a status, `accepted` or `pending`. Both are active in

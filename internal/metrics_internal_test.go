@@ -30,7 +30,7 @@ func TestMetrics(t *testing.T) {
 		t.Errorf("metric %s: %s", p.Metric, p.Text)
 	}
 
-	_, err = languages["sv-se"].Check(t.Context(), "en skolla", false, false)
+	_, err = languages["sv-se"].Check(t.Context(), "en skolla", false, false, nil)
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}

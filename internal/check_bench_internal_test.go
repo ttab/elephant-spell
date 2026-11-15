@@ -121,7 +121,7 @@ func BenchmarkCheck(b *testing.B) {
 			b.ReportAllocs()
 
 			for b.Loop() {
-				_, err := c.Check(b.Context(), tc.text, true, tc.customOnly)
+				_, err := c.Check(b.Context(), tc.text, true, tc.customOnly, nil)
 				if err != nil {
 					b.Fatalf("check: %v", err)
 				}

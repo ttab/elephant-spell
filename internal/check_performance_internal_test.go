@@ -187,7 +187,7 @@ func TestCheckManyMatches(t *testing.T) {
 
 	began := time.Now()
 
-	res, err := c.Check(t.Context(), text, true, true)
+	res, err := c.Check(t.Context(), text, true, true, nil)
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
@@ -255,7 +255,7 @@ func TestCheckStopsWhenContextEnds(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
 
-			_, err := tc.check.Check(ctx, tc.text, true, tc.customOnly)
+			_, err := tc.check.Check(ctx, tc.text, true, tc.customOnly, nil)
 			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("got error %v, want context.Canceled", err)
 			}

@@ -49,7 +49,7 @@ func TestSpellcheck(t *testing.T) {
 	result, err := check.Check(
 		t.Context(),
 		"Mohammar Khadaffi kan inte bestämma sig för om han ska fly eller rymma. Kanske blir det något mitt emmellan.",
-		false, false)
+		false, false, nil)
 	test.Mustf(t, err, "spellcheck")
 
 	test.MessageAgainstGolden(t, regenerate, result,
@@ -58,7 +58,7 @@ func TestSpellcheck(t *testing.T) {
 	resultSugg, err := check.Check(
 		t.Context(),
 		"Mohammar Khadaffi kan inte bestämma sig för om han ska fly eller rymma. Kanske blir det något mitt emmellan.",
-		true, false)
+		true, false, nil)
 	test.Mustf(t, err, "spellcheck")
 
 	headOfHunspellSuggestions(resultSugg)
@@ -69,7 +69,7 @@ func TestSpellcheck(t *testing.T) {
 	resultCustom, err := check.Check(
 		t.Context(),
 		"Mohammar Khadaffi kan inte bestämma sig för om han ska fly eller rymma. Kanske blir det något mitt emmellan.",
-		true, true)
+		true, true, nil)
 	test.Mustf(t, err, "spellcheck custom-only")
 
 	test.MessageAgainstGolden(t, regenerate, resultCustom,

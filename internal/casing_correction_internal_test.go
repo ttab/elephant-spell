@@ -31,7 +31,7 @@ func newCasingCheck(tb testing.TB, opts ...SpellcheckOption) *Spellcheck {
 func checkTexts(t *testing.T, check *Spellcheck, input string) []matchResult {
 	t.Helper()
 
-	res, err := check.Check(t.Context(), input, true, true)
+	res, err := check.Check(t.Context(), input, true, true, nil)
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
@@ -152,7 +152,7 @@ func TestMatchSpans(t *testing.T) {
 	// standalone "Mexico" → the rule.
 	input := "Mexico city är fint, Mexico City är stort. Mexico är ett land."
 
-	res, err := check.Check(t.Context(), input, true, true)
+	res, err := check.Check(t.Context(), input, true, true, nil)
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}

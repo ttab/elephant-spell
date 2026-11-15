@@ -82,6 +82,10 @@ _Avoid_: checker (which is the hunspell binding), engine
 A sequence of up to five words (`MaxPhraseWords`) matched as a unit by the sliding window. Numbers, and tokens mixing letters and digits such as "G7", count as words, so "Formel 1" and "covid-19" are two-word phrases. Every entry is a phrase as far as the tries are concerned, whether or not it contains a space, and an entry text, common mistake or form with more words than the window holds is refused on write.
 _Avoid_: n-gram, token sequence
 
+**Accepted phrase**:
+A word or phrase a caller lists in `TextRequest.accepted` because the user has already accepted it in the client. It is not reported, hides shorter overlapping corrections and is kept from hunspell, for that one request only; it is matched case-insensitively, never stored, and ignored when it has more words than a phrase. Not to be confused with the `accepted` moderation status of an entry or rule.
+_Avoid_: ignore list, allow list, whitelist
+
 **Stack**:
 Which RPC protocol a caller is speaking — Twirp or Connect. Both are served from the same implementation on different paths. Say "the Connect stack", not "the Connect API": the API is the same one.
 _Avoid_: protocol, transport, mount (for the protocol; a mount is the registration)
@@ -91,6 +95,8 @@ _Avoid_: protocol, transport, mount (for the protocol; a mount is the registrati
 **`eventlog` means something different here than it does in the platform.** elephant-repository's eventlog is the durable source of truth from which state is rebuilt. This service's eventlog is a transport: it is pruned to one hour, nothing is ever recovered from it, and a restarting replica ignores it entirely and reloads from the `entry` and `rule` tables. A document that says "the eventlog" without saying whose has to be fixed.
 
 **`status` is moderation state, not workflow status.** The platform's status is a named pointer to a document version. Here it is whether the quality desk has looked at an entry yet.
+
+**`accepted` names two unrelated things.** An `accepted` entry or rule has passed moderation and is stored; an accepted phrase is a string a client sends with one `Text` request so that it is not reported, and nothing about it is stored. Say "accepted phrase" for the second.
 
 **`scope` is an OAuth2 scope in the ordinary sense** — `spell_write` — and carries none of the platform's document-permission machinery.
 

@@ -48,7 +48,7 @@ func TestEntryContextGuards(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			res, err := check.Check(t.Context(), tc.input, true, true)
+			res, err := check.Check(t.Context(), tc.input, true, true, nil)
 			if err != nil {
 				t.Fatalf("check: %v", err)
 			}

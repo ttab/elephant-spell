@@ -191,6 +191,35 @@ Response (using both the built-in Swedish dictionary and custom entries):
 }
 ```
 
+`accepted` lists words and phrases the user has already accepted in the
+client, as entities or otherwise. None of them is reported, in any of the
+request's texts, and each one also hides shorter corrections that overlap it
+and keeps its words from hunspell:
+
+``` json
+POST twirp/elephant.spell.Check/Text
+
+{
+  "language": "sv-se",
+  "text": ["Vi träffade Zlorp Blargson i Mexico City."],
+  "accepted": ["zlorp blargson", "Mexico City"]
+}
+```
+
+The list is matched case-insensitively against whole words, applies to every
+text in the request, and is not stored: a word the desk wants remembered is a
+custom dictionary entry. A request may list at most 1000 phrases of at most
+512 bytes each; more is refused with `invalid_argument` on `accepted`. **A
+phrase of more than five words is ignored**, since the phrase window cannot
+match it as a unit, and its words are checked as usual; it is counted in
+`spell_accepted_ignored_total`. It is ignored rather than refused because a
+client cannot count words the way the segmenter does, and one long acceptance
+would otherwise fail every check of the document.
+
+`Suggestions` takes no `accepted` list. **A client must not ask for
+suggestions on a span it has accepted**: spell cannot know that it was, and
+will answer.
+
 **`Suggestions`** returns replacement suggestions for a misspelled word:
 
 ``` json

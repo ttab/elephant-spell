@@ -758,11 +758,17 @@ func appendSuggestions(
 // Check checks a text against the entries, the rules and, unless customOnly
 // is set, hunspell. It stops and returns the context's error when the context
 // ends.
+//
+// Nothing in accepted is reported. An accepted phrase is a known-good span
+// that suppresses shorter corrections overlapping it, no correction whose
+// text is accepted is reported, and the words of an accepted phrase never
+// reach hunspell. A nil accepted accepts nothing.
 func (s *Spellcheck) Check(
 	ctx context.Context,
 	text string,
 	withSuggestions bool,
 	customOnly bool,
+	accepted *AcceptedPhrases,
 ) (*spell.Misspelled, error) {
 	var res spell.Misspelled
 
@@ -778,7 +784,8 @@ func (s *Spellcheck) Check(
 	masked := maskSpans(source, ignoredSpans(source))
 	textData := []byte(masked)
 
-	// Spans handled through the tries, hidden from the hunspell pass.
+	// Spans handled through the tries or accepted by the caller, hidden from
+	// the hunspell pass.
 	var handled []span
 
 	s.m.RLock()
@@ -812,7 +819,10 @@ func (s *Spellcheck) Check(
 		// A valid phrase is also a (silent) candidate so that, as a known-good
 		// span, it suppresses shorter overlapping corrections — e.g. the valid
 		// "Mexico City" stops the "Mexico"→"Mexiko" rule from firing inside it.
-		if len(trieGet(s.trie, text)) > 0 || len(trieGet(s.ciTrie, folded)) > 0 {
+		// A phrase the caller has accepted is known-good in the same way, for
+		// this request only.
+		if accepted.containsFolded(folded) ||
+			len(trieGet(s.trie, text)) > 0 || len(trieGet(s.ciTrie, folded)) > 0 {
 			handled = append(handled, span{start: m.Start, end: m.End})
 			validCands = append(validCands,
 				candidateMatch{start: m.Start, end: m.End})
@@ -868,6 +878,18 @@ func (s *Spellcheck) Check(
 
 	entryStart := len(validCands)
 	ruleStart := entryStart + len(entryCands)
+
+	// A correction whose text the caller has accepted is not reported, even
+	// where nothing longer suppressed it: an accepted phrase only suppresses
+	// strictly shorter matches, so a rule matching exactly the accepted text
+	// survives resolution.
+	if accepted != nil {
+		for i := entryStart; i < len(combined); i++ {
+			if keep[i] && accepted.Contains(combined[i].entry.Text) {
+				keep[i] = false
+			}
+		}
+	}
 
 	// Emit survivors in reading order, one entry per distinct text, collecting
 	// the span of every occurrence so the client can act on the exact positions

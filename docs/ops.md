@@ -216,6 +216,8 @@ Out of order, the common one is (2): a rollout where every pod crashloops on `no
 
 **What to do:** a sum of 0 means no replica is holding the lock — usually because every replica is unhealthy for some other reason, so look there first. A climbing restart count means the prune itself is failing; the error is logged as `prune eventlog`.
 
+**The entity sync adds rows too, and is sized not to.** The follower writes one local eventlog event per changed entity, so a burst of publishes in eidos2 shows as a burst of rows that the pruner removes an hour later. The initial sync and the admin UI's **Reload** buttons write one event per language, not one per entity, precisely so that a bulk load or reload does not put tens of thousands of rows into a log sized for editors.
+
 ### New entities are flagged as misspellings
 
 **What it looks like:** a person, place or organisation published in the repository is still reported as an error, or a deleted one is still offered as a candidate.
@@ -224,7 +226,20 @@ Out of order, the common one is (2): a rollout where every pod crashloops on `no
 
 The admin UI's **Entity sync** page, `/entities/` (needs `spell_write`), shows the same from the database, without a dashboard: the replica holding the lock and when it last renewed it, the stored position and the age of the last event applied, the initial sync's state, and the entity counts per language. A lock renewed seconds ago with an old last event is a quiet repository eventlog; no lock, or one renewed minutes ago, is a sync that is not running.
 
-**What to do:** with both gauges `NaN` everywhere, check that `REPOSITORY_ENDPOINT` is set and `NO_ENTITY_SYNC` is not; the startup log says `the entity sync is off` and why. With restarts climbing, read the logged error: an unreachable repository or token endpoint resolves itself when they come back, and a document that fails the same way on every attempt holds the sync at that event until somebody looks. 
+**What to do:** with both gauges `NaN` everywhere, check that `REPOSITORY_ENDPOINT` is set and `NO_ENTITY_SYNC` is not; the startup log says `the entity sync is off` and why. With restarts climbing, read the logged error: an unreachable repository or token endpoint resolves itself when they come back, and a document that fails the same way on every attempt holds the sync at that event until somebody looks.
+
+### The repository is unreachable
+
+**What it looks like:** nothing, at first. Replicas start, report ready and answer checks against the entities already in the `entity` table; only freshness suffers, as under [New entities are flagged as misspellings](#new-entities-are-flagged-as-misspellings).
+
+**The signal:** `pg_job_lock_restarts_total{name="entity-sync"}` climbing, `client_*{client="repository"}` failing, and `failed to run entity_sync in job lock` in the logs of whichever replica took the lock last. The token endpoint being down looks the same, since the service account's token is fetched on the first repository call.
+
+**What to do:** nothing in spell; the sync backs off and resumes from its stored position when the repository is back. An outage longer than half an hour makes the sync's replica exit and restart, which is the escalation working, not a second fault. A replica must never refuse to start over the repository; if one does, that is a bug.
+
+### An entity edit does not show
+
+**Not a failure.** The sync mirrors the version the `usable` status points at, so a title, alias or description saved in eidos2 but not published is neither matched nor shown. It arrives with the publish. See [An entity published in the repository](#4-an-entity-published-in-the-repository).
+
 ### The initial entity sync never completes
 
 **What it looks like:** a new deployment of the sync, or a re-run, where entities published long ago are still flagged, and nothing published since arrives either: the follower does not start until the initial sync is done, so nothing is current.

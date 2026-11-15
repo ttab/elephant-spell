@@ -23,7 +23,7 @@ This document does not cover operating the service — no runbooks, no failure s
 | `subscriber` | Owns the single `LISTEN` connection and its ping-based health check. | `CancelOnStop` |
 | `entry_updater` | Preloads the dictionary and the entities, then follows the local eventlog. | `CancelOnStop` |
 | `eventlog_pruner` | Deletes events past the retention window, under a job lock. | `CancelOnStop` |
-| `entity_sync` | Follows the repository eventlog under the `entity-sync` job lock and mirrors entities into the `entity` table. Off unless `REPOSITORY_ENDPOINT` is set. | `CancelOnStop` |
+| `entity_sync` | Under the `entity-sync` job lock, runs the initial sync once and then follows the repository eventlog, mirroring entities into the `entity` table. Off unless `REPOSITORY_ENDPOINT` is set. | `CancelOnStop` |
 
 The two shutdown signals are not interchangeable. `server` stops on *quit*, which is the later of the two phases: it keeps serving while the background workers are already winding down, so a request in flight still finds a working spellchecker.
 
@@ -145,7 +145,7 @@ An entity event has `kind = 'entity'` and carries the entity uuid in the `entry`
             entry_updater → applyEntityEvent → entity index
 ```
 
-`koonkie.NewLogFollower` reads the compacted log until it has caught up and then polls the tail, waiting ten seconds for new events. **It acts only on the three entity types, and only on publishes and deletes**:
+`koonkie.NewLogFollower` polls the tail, waiting ten seconds for new events. It always starts caught up, from a position the initial sync pinned to the tail, so the compacted log it would read first from an older position is never used. **It acts only on the three entity types, and only on publishes and deletes**:
 
 | Repository event | What the sync does |
 |---|---|
@@ -212,7 +212,7 @@ A TCP connection that is dead but not closed will accept a `LISTEN` and deliver 
 - **The `Subscriber`'s own ping.** It notifies itself on a ping channel every `PING_INTERVAL` (default 5m) and reconnects if none arrives within `PING_GRACE` (default 7m).
 - **The `FanOut` recovery tracker.** Every fallback-poll drain that *found work* without an intervening notification increments a streak; a notification resets it. Past the threshold the tracker calls `subscriber.Bounce` to rebuild the connection.
 
-The second is the interesting one, because it catches the case the ping cannot: a connection healthy enough to carry the service's own pings but not the notifications it is subscribed to. The signal is `pg_fanout_eventlog_poll_saved_streak` — see [observability.md](observability.md#eventlog-fanout).
+The second is the interesting one, because it catches the case the ping cannot: a connection healthy enough to carry the service's own pings but not the notifications it is subscribed to. The signal is `pg_fanout_eventlog_poll_saved_streak` — see [observability.md](observability.md#local-eventlog-fanout).
 
 ### `eventlog_pruner`
 

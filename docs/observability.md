@@ -95,9 +95,9 @@ Reported by the replica holding the `entity-sync` lock, so the series move betwe
 
 **The admin UI's Entity sync page is the same picture without a dashboard**, read from the database rather than from the replica holding the lock: the lock holder and its last renewal, the stored position, the age of the last event applied (the follower's `last_event`, so it only moves when a batch is written), the initial sync's progress, and per language the `entity` table's counts beside the serving replica's `spell_entities_loaded`. It is for someone asking why a name is still flagged; alerts belong on the metrics above. An entity reload from the page is not counted in a metric: each press is logged as `entity reload requested from the admin UI` with the languages and the user's subject.
 
-## Eventlog fanout
+## Local eventlog fanout
 
-**The signal that the dictionary is going stale on a replica is `pg_fanout_eventlog_poll_saved_streak`, and it is the most important number in this document.**
+**The signal that the custom dictionary, and the entity index with it, is going stale on a replica is `pg_fanout_eventlog_poll_saved_streak`, and it is the most important number in this document.**
 
 - `pg_fanout_eventlog_poll_saved_streak` — consecutive fallback-poll drains that found work with no notification in between. **Zero is the healthy value and any sustained non-zero reading means `LISTEN` is delivering nothing on that replica**: the dictionary is still converging, but on the one-minute poll rather than in real time. It counts drains, not events, so a busy writer cannot trip it with a single mistimed poll. Past the recovery threshold the tracker bounces the subscriber and the streak resets — so a sawtooth is the recovery working, and a flat non-zero plateau is it failing.
 - `pg_fanout_eventlog_poll_saved_total` — the running count of items the fallback poll relayed before a notification arrived. Read it as a rate: a permanently climbing line is a deployment where the notification path has never worked, which is what pointing `CONN_STRING` at PgBouncer produces.

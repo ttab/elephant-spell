@@ -90,9 +90,9 @@ All flags can also be set via environment variables.
 |------|---------|---------|-------------|
 | `--addr` | `ADDR` | `:1080` | API server listen address |
 | `--profile-addr` | `PROFILE_ADDR` | `:1081` | Debug/profiling server |
-| `--tls-addr` | `TLS_ADDR` | `:1443` | TLS server listen address |
-| `--cert-file` | `TLS_CERT` | | TLS certificate file |
-| `--key-file` | `TLS_KEY` | | TLS key file |
+| `--tls-addr` | `TLS_ADDR`, `TLS_LISTEN_ADDR` | `:1443` | TLS server listen address |
+| `--cert-file` | `TLS_CERT_PATH` | | TLS certificate file |
+| `--key-file` | `TLS_KEY_PATH` | | TLS key file |
 | `--db` | `CONN_STRING` | `postgres://elephant-spell:pass@localhost/elephant-spell` | Primary database connection (used for LISTEN/NOTIFY) |
 | `--db-bouncer` | `BOUNCER_CONN_STRING` | | Optional PgBouncer connection for regular queries |
 | `--db-max-conns` | `DB_MAX_CONNS` | `8` | Size of the pool queries run on: the bouncer pool when `BOUNCER_CONN_STRING` is set, otherwise the direct pool. With a bouncer the direct pool is fixed at 2. Zero or less leaves it to pgx |
@@ -100,6 +100,8 @@ All flags can also be set via environment variables.
 | `--max-expansions` | `MAX_EXPANSIONS` | `200` | Most strings an entry's common mistakes may expand to, all of its `{A\|B}` patterns together. Larger entries are refused on write and skipped on load |
 | `--log-level` | `LOG_LEVEL` | `debug` | Log level |
 | `--cors-host` | `CORS_HOSTS` | | CORS hosts (supports wildcards) |
+| `--ping-interval` | `PING_INTERVAL` | `5m` | How often the subscriber sends itself a ping notification on the `LISTEN` connection |
+| `--ping-grace` | `PING_GRACE` | `7m` | How long the subscriber waits for a ping before reconnecting the listener |
 | `--oidc-config` | `OIDC_CONFIG` | | OIDC discovery URL the RPC tokens are validated against |
 | `--jwt-audience` | `JWT_AUDIENCE` | | `aud` the RPC tokens must carry |
 | `--jwt-scope-prefix` | `JWT_SCOPE_PREFIX` | | Prefix stripped from the start of each scope |
@@ -178,7 +180,8 @@ POST twirp/elephant.spell.Check/Text
 }
 ```
 
-Response (using both the built-in Swedish dictionary and custom entries):
+Response (using both the built-in Swedish dictionary and custom entries, with
+no entities mirrored; see below for those):
 
 ``` json
 {

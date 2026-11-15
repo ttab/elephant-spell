@@ -350,20 +350,26 @@ func (a *Application) entitySyncStart(
 	var state EntityEventlogState
 
 	err := loadSyncState(ctx, a.q, SyncStateEntityEventlog, &state)
-
-	switch {
-	case err == nil:
-		return state, nil
-	case !errors.Is(err, errNoSyncState):
+	if errors.Is(err, errNoSyncState) {
+		return a.entitySyncStartAtTail(ctx)
+	} else if err != nil {
 		return state, fmt.Errorf("load the entity sync position: %w", err)
 	}
 
+	return state, nil
+}
+
+// entitySyncStartAtTail stores the repository eventlog's current tail as the
+// follower's position and returns it.
+func (a *Application) entitySyncStartAtTail(
+	ctx context.Context,
+) (EntityEventlogState, error) {
 	tail, err := a.repositoryEventlogTail(ctx)
 	if err != nil {
-		return state, err
+		return EntityEventlogState{}, err
 	}
 
-	state = EntityEventlogState{Position: tail, CaughtUp: true}
+	state := EntityEventlogState{Position: tail, CaughtUp: true}
 
 	err = storeSyncState(ctx, a.q, SyncStateEntityEventlog, state)
 	if err != nil {
@@ -460,9 +466,11 @@ func lastEventTime(
 ) time.Time {
 	for _, item := range slices.Backward(items) {
 		ts, err := time.Parse(time.RFC3339, item.Timestamp)
-		if err == nil {
-			return ts
+		if err != nil {
+			continue
 		}
+
+		return ts
 	}
 
 	return previous
@@ -543,10 +551,18 @@ func (a *Application) syncEntityEvents(
 	err := pg.WithTX(ctx, a.db, func(tx pgx.Tx) error {
 		q := a.q.WithTx(tx)
 
+		// Rows are stamped with the database's clock, as the initial
+		// sync's are, so that its sweep never compares one replica's
+		// clock with another's.
+		now, err := q.DatabaseNow(ctx)
+		if err != nil {
+			return fmt.Errorf("read the database time: %w", err)
+		}
+
 		var changes []EntityChange
 
 		for _, op := range ops {
-			change, ok, err := applyEntitySyncOp(ctx, q, op)
+			change, ok, err := applyEntitySyncOp(ctx, q, op, now)
 			if err != nil {
 				return fmt.Errorf("apply repository event %d: %w",
 					op.item.Id, err)
@@ -557,7 +573,7 @@ func (a *Application) syncEntityEvents(
 			}
 		}
 
-		err := a.recordEntityChanges(ctx, q, tx, changes)
+		err = a.recordEntityChanges(ctx, q, tx, changes)
 		if err != nil {
 			return err
 		}
@@ -694,13 +710,13 @@ func (a *Application) fetchEntity(
 	return op, nil
 }
 
-// applyEntitySyncOp writes one decided event to the entity table and returns
-// the local eventlog event for it, and false when nothing changed.
+// applyEntitySyncOp writes one decided event to the entity table, stamping the
+// row with now, and returns the local eventlog event for it, and false when
+// nothing changed.
 func applyEntitySyncOp(
 	ctx context.Context, q *postgres.Queries, op entitySyncOp,
+	now pgtype.Timestamptz,
 ) (EntityChange, bool, error) {
-	now := pgtype.Timestamptz{Time: time.Now(), Valid: true}
-
 	switch op.action {
 	case entityActionUpsert:
 		e := op.entity

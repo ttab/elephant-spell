@@ -54,7 +54,10 @@ func TestOptionalUI(t *testing.T) {
 					t.Fatalf("get UI page %s: %v", path, err)
 				}
 
-				_ = res.Body.Close()
+				err = res.Body.Close()
+				if err != nil {
+					t.Fatalf("close UI page %s: %v", path, err)
+				}
 
 				mounted := res.StatusCode != http.StatusNotFound
 

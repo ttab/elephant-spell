@@ -784,6 +784,70 @@ func TestEntitySyncFetchFailure(t *testing.T) {
 	}
 }
 
+// TestEntitySyncBatchRows checks that a fetched entity is filed under the uuid
+// the repository event names, even when the document says otherwise, and that
+// every row a batch writes is stamped with the database's clock, the same
+// time the batch's position is stored at, so that the initial sync's sweep
+// never compares a replica's clock with the database's.
+func TestEntitySyncBatchRows(t *testing.T) {
+	pool := robustnessDB(t)
+	docs := newFakeDocuments()
+	app := syncApp(t, pool, docs, prometheus.NewRegistry())
+	q := app.q
+
+	var (
+		filed  = uuid.New()
+		inside = uuid.New()
+		hidden = uuid.New()
+	)
+
+	storeEntity(t, q, hidden, "sv-se", "Dold", true)
+
+	docs.docs[filed.String()] = map[int64]*newsdoc.Document{
+		1: entityDoc(inside, TypePlace, "Kiruna"),
+	}
+
+	err := app.syncEntityEvents(t.Context(), []*repository.EventlogItem{
+		{
+			Id: 1, Event: eventStatus, Uuid: filed.String(),
+			Type: TypePlace, Status: statusUsable, Version: 1,
+		},
+		{
+			Id: 2, Event: eventStatus, Uuid: hidden.String(),
+			Type: TypePerson, Status: statusUsable, Version: -1,
+		},
+	}, EntityEventlogState{Position: 2, CaughtUp: true})
+	eltest.Must(t, err, "sync the batch")
+
+	row, err := q.GetEntity(t.Context(), filed)
+	eltest.Must(t, err, "read the entity under the event's uuid")
+
+	if row.Title != "Kiruna" {
+		t.Errorf("entity title = %q, want Kiruna", row.Title)
+	}
+
+	_, err = q.GetEntity(t.Context(), inside)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		t.Errorf("the document's own uuid has a row: %v", err)
+	}
+
+	stored, err := q.GetSyncStateRow(t.Context(), SyncStateEntityEventlog)
+	eltest.Must(t, err, "read the stored position")
+
+	for name, id := range map[string]uuid.UUID{
+		"the upserted entity":    filed,
+		"the unpublished entity": hidden,
+	} {
+		row, err := q.GetEntity(t.Context(), id)
+		eltest.Must(t, err, "read %s", name)
+
+		if !row.Updated.Time.Equal(stored.Updated.Time) {
+			t.Errorf("%s was stamped %v, not the transaction's %v",
+				name, row.Updated.Time, stored.Updated.Time)
+		}
+	}
+}
+
 // TestEntitySyncFollow runs the sync against a repository eventlog: a first
 // run lists what was published before it through the initial sync instead of
 // replaying the history, starts following at the tail, published entities

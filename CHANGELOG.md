@@ -69,30 +69,17 @@ now hold a new service account, `spell`, for the service's own reads of the
 repository; the web UI's browser client moves to `UI_CLIENT_ID`,
 `UI_CLIENT_SECRET`, `UI_OIDC_PROVIDER`, `UI_OIDC_ISSUER` and `UI_CALLBACK_URL`
 (were `CLIENT_ID`, `CLIENT_SECRET`, `OIDC_PROVIDER`, `OIDC_ISSUER`,
-`CALLBACK_URL`), and the Vault secret `elephant/spell` changes meaning with it.
-The UI is now optional: with `UI_OIDC_PROVIDER` unset it is not served and no
+`CALLBACK_URL`). With `UI_OIDC_PROVIDER` unset the UI is not served and no
 `COOKIE_KEY_*` is needed. `REPOSITORY_ENDPOINT` is new and turns the entity
-sync on, and `NO_ENTITY_SYNC` keeps it off; the service account then needs the
-`eventlog_read` and `doc_read` scopes and membership of `redaktionen`, and the
-deployment needs egress to the repository. Deploy in this order: (1) in
+sync on; `NO_ENTITY_SYNC` keeps it off. Before the deploy: in
 keycloak-configuration, rename the `spell` client to `spell-ui` and add the
-`spell` service account, and write both secrets to Vault (`elephant/spell-ui`
-for the UI client, `elephant/spell` for the service account); (2) move the
-deployment to the new variable names and set `REPOSITORY_ENDPOINT`; (3)
-deploy. Out of order, the UI silently stays off and `CLIENT_ID` is the wrong
-account. See [Configuration](README.md#configuration) and
-[Security](docs/ops.md#security).
-
-**Behaviour change (hunspell memory grows under load):** each language now
-loads up to `HUNSPELL_HANDLES` (`--hunspell-handles`, default 4) hunspell
-handles, so that checks run hunspell in parallel instead of one at a time. A
-language starts with one and loads another whenever a check finds every
-handle busy; each extra handle adds 4–41 MiB of resident memory outside the Go
-heap. Review the memory limit before deploying, or set `HUNSPELL_HANDLES=1`
-for the old behaviour. See
-[the hunspell handle pool](docs/architecture.md#the-hunspell-handle-pool) and
-[hunspell handle pools](docs/observability.md#hunspell-handle-pools) for the
-new `spell_hunspell_*` metrics.
+`spell` service account (`eventlog_read`, `doc_read`, in `redaktionen`); in
+Vault, write the new `elephant/spell-ui` secret, while `elephant/spell` becomes
+the service account's, and give the deployment the service account as
+`CLIENT_*` and the UI client as `UI_CLIENT_*`; then set `REPOSITORY_ENDPOINT`
+and allow egress to the repository. Out of order, the UI silently stays off
+and `CLIENT_ID` is the wrong account. See [Configuration](README.md#configuration)
+and [Security](docs/ops.md#security).
 
 **Behaviour change (entity sync):** with `REPOSITORY_ENDPOINT` set, one
 replica at a time, under the new `entity-sync` job lock, follows the
@@ -110,6 +97,17 @@ serving, and ends the process after half an hour of failures. Alert on
 repository refuses makes the sync run cleanly and mirror nothing. See
 [the entity sync](docs/architecture.md#the-entity-sync) and
 [entity sync](docs/observability.md#entity-sync).
+
+**Behaviour change (hunspell memory grows under load):** each language now
+loads up to `HUNSPELL_HANDLES` (`--hunspell-handles`, default 4) hunspell
+handles, so that checks run hunspell in parallel instead of one at a time. A
+language starts with one and loads another whenever a check finds every
+handle busy; each extra handle adds 4–41 MiB of resident memory outside the Go
+heap. Review the memory limit before deploying, or set `HUNSPELL_HANDLES=1`
+for the old behaviour. See
+[the hunspell handle pool](docs/architecture.md#the-hunspell-handle-pool) and
+[hunspell handle pools](docs/observability.md#hunspell-handle-pools) for the
+new `spell_hunspell_*` metrics.
 
 **Migrations:**
 
@@ -180,20 +178,6 @@ Changes:
 - In the UI, the moderation page refuses a negative page number instead of
   failing, and a rule's page answers 404 when the rule belongs to another
   language than the address names.
-- Dependency upgrades: elephantine to v0.32.0, elephant-api to v0.29.2, howdah
-  to v0.5.3, pgx to v5.13.0, Connect to v1.21.1, koonkie v0.2.0 added for the
-  entity sync, and the rest of the module graph to its latest versions.
-- New metrics for the entity sync: `spell_entity_sync_events_total{type,event,outcome}`,
-  `spell_entity_sync_event_timestamp_seconds`,
-  `spell_entity_sync_poll_timestamp_seconds`,
-  `spell_initial_entity_sync_entities_total{type,outcome}`, koonkie's
-  `eventlog_follower_position{follower="entity_sync"}` and the repository
-  client's `client_*{client="repository"}`. See
-  [entity sync](docs/observability.md#entity-sync).
-- New gauges `spell_entities_loaded{language}` and
-  `spell_entity_names_too_long{language}` report the entities a replica has
-  loaded and their names too long to match. See
-  [entities](docs/observability.md#entities).
 - A replica reports ready on `/health/ready` only once it has loaded the
   custom dictionary, rules and entities, through the new `custom_dictionary`
   check, so a new pod no longer answers checks without its custom entries
@@ -214,6 +198,20 @@ Changes:
   one with 8,000 matches from 730 ms to 45 ms.
 - A spellcheck stops once the client has gone away or its deadline has
   passed, instead of running hunspell over the rest of the text.
+- Dependency upgrades: elephantine to v0.32.0, elephant-api to v0.29.2, howdah
+  to v0.5.3, pgx to v5.13.0, Connect to v1.21.1, koonkie v0.2.0 added for the
+  entity sync, and the rest of the module graph to its latest versions.
+- New metrics for the entity sync: `spell_entity_sync_events_total{type,event,outcome}`,
+  `spell_entity_sync_event_timestamp_seconds`,
+  `spell_entity_sync_poll_timestamp_seconds`,
+  `spell_initial_entity_sync_entities_total{type,outcome}`, koonkie's
+  `eventlog_follower_position{follower="entity_sync"}` and the repository
+  client's `client_*{client="repository"}`. See
+  [entity sync](docs/observability.md#entity-sync).
+- New gauges `spell_entities_loaded{language}` and
+  `spell_entity_names_too_long{language}` report the entities a replica has
+  loaded and their names too long to match. See
+  [entities](docs/observability.md#entities).
 - The desk's guide has a new [Names](docs/guide/entities.md) page: why a name
   such as Stockholm is marked, why a name is no longer flagged, and what to
   look at when a new name still is.

@@ -1,6 +1,6 @@
 # Spell
 
-The spellcheck service: hunspell's language dictionaries plus an editor-managed layer of corrections, phrases and pattern rules, served over RPC and edited through an admin UI.
+The spellcheck service: hunspell's language dictionaries plus an editor-managed layer of corrections, phrases and pattern rules, and the repository's people, places and organisations mirrored as entities, served over RPC and edited through an admin UI.
 
 This glossary binds prose — documents, issue titles, test names, commit messages. It does not bind shipped identifiers; where a table or RPC name disagrees with the term chosen here, that is recorded under [Known exceptions](#known-exceptions) rather than treated as a rename candidate.
 

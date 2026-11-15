@@ -7,11 +7,17 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	connect "connectrpc.com/connect"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	spellapi "github.com/ttab/elephant-api/spell"
+	"github.com/ttab/elephant-spell/internal"
 	"github.com/ttab/elephant-spell/internal/integration"
+	"github.com/ttab/elephant-spell/postgres"
+	"github.com/ttab/elephantine/pg"
 	"github.com/twitchtv/twirp"
 )
 
@@ -423,6 +429,102 @@ func TestAPI(t *testing.T) {
 		got := reported([]string{"ZLORP BLARGSON"})
 		if slices.Contains(got, "zlorp") || slices.Contains(got, "blargson") {
 			t.Errorf("accepted phrase still reported: %v", got)
+		}
+	})
+
+	t.Run("entity_recognition", func(t *testing.T) {
+		const text = "Det sa Zlorp Blargson i Stockholm."
+
+		person := uuid.New()
+
+		check := func() *spellapi.Misspelled {
+			res, err := stack.Check.Text(ctx, &spellapi.TextRequest{
+				Language: "sv-se",
+				Text:     []string{text},
+			})
+			if err != nil {
+				t.Fatalf("spellcheck: %v", err)
+			}
+
+			return res.Misspelled[0]
+		}
+
+		entity := func(m *spellapi.Misspelled) *spellapi.MisspelledEntry {
+			for _, e := range m.Entries {
+				if e.Level == spellapi.CorrectionLevel_LEVEL_ENTITY {
+					return e
+				}
+			}
+
+			return nil
+		}
+
+		if e := entity(check()); e != nil {
+			t.Fatalf("precondition: %q reported as an entity", e.Text)
+		}
+
+		// Seed the entity by hand, as the entity sync will: the row
+		// and its kind='entity' event on the local eventlog.
+		err := pg.WithTX(ctx, stack.Pool, func(tx pgx.Tx) error {
+			q := postgres.New(tx)
+
+			err := q.UpsertEntity(ctx, postgres.UpsertEntityParams{
+				UUID:        person,
+				Type:        "core/person",
+				Language:    "sv-se",
+				Title:       "Zlorp Blargson",
+				Description: "påhittad person",
+				Names:       []string{"Zlorp Blargson"},
+				Usable:      true,
+				Updated:     pgtype.Timestamptz{Time: time.Now(), Valid: true},
+			})
+			if err != nil {
+				return fmt.Errorf("write entity: %w", err)
+			}
+
+			err = q.LockEventlog(ctx)
+			if err != nil {
+				return fmt.Errorf("lock eventlog: %w", err)
+			}
+
+			id, err := q.InsertEvent(ctx, postgres.InsertEventParams{
+				Language: "sv-se",
+				Entry:    person.String(),
+				Kind:     "entity",
+			})
+			if err != nil {
+				return fmt.Errorf("append event: %w", err)
+			}
+
+			return pg.NewFanOut[int64](internal.EventlogChannel).
+				Publish(ctx, tx, id)
+		})
+		if err != nil {
+			t.Fatalf("seed entity: %v", err)
+		}
+
+		integration.WaitFor(t, "entity to propagate", func() bool {
+			return entity(check()) != nil
+		})
+
+		m := check()
+
+		e := entity(m)
+		if e.Text != "Zlorp Blargson" || len(e.Suggestions) != 1 {
+			t.Fatalf("entity = %+v", e)
+		}
+
+		sg := e.Suggestions[0]
+		if sg.Text != "Zlorp Blargson" || sg.Uuid != person.String() ||
+			sg.Type != "core/person" || sg.Description != "påhittad person" {
+			t.Errorf("candidate = %+v", sg)
+		}
+
+		// The name's words no longer reach hunspell.
+		for _, e := range m.Entries {
+			if e.Level == spellapi.CorrectionLevel_LEVEL_ERROR {
+				t.Errorf("%q still reported as an error", e.Text)
+			}
 		}
 	})
 

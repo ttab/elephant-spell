@@ -19,7 +19,7 @@ One item in the custom dictionary: a word or phrase, its correction level, its c
 _Avoid_: word, term, dictionary item
 
 **Custom dictionary**:
-The editor-managed layer, as opposed to the hunspell dictionaries that ship in the binary. Always qualify which one is meant when both are in play.
+Everything this service knows that hunspell does not: the editor-managed entries and rules, and the entities mirrored from the repository. It is the line `custom_only` draws, against the hunspell dictionaries that ship in the binary, which is why a custom-only check still reports entities. Say "the editor-managed dictionary" for the entries and rules alone, and always qualify which dictionary is meant when hunspell's is in play too.
 _Avoid_: user dictionary, local dictionary
 
 **Common mistake**:
@@ -47,7 +47,7 @@ One of the strings a `{A|B}` common mistake generates. "Three expansions" means 
 _Avoid_: permutation, combination, variant
 
 **Correction level**:
-Whether a match is reported as an error or as a suggestion. The API spells it `CorrectionLevel`; the UI and the templates spell the values `error` and `suggestion`.
+Whether a match is reported as an error or as a suggestion, or, for an entity recognition, as `LEVEL_ENTITY`, which is not a correction at all but correct text that carries a choice. An entry or rule has only the first two; the API spells it `CorrectionLevel`, and the UI and the templates spell the values `error` and `suggestion`.
 _Avoid_: severity, priority
 
 **Status**:
@@ -79,12 +79,20 @@ A `core/person`, `core/place` or `core/organisation` document in the repository,
 _Avoid_: known entity, tag, concept
 
 **Entity name**:
-One string an entity is known by: its title, or the title of one of its `core/alias` blocks. Matched with its exact casing. A name may belong to more than one entity, and a name with more words than a phrase is stored but never matched as a unit.
+One string an entity is known by: its title, or the title of one of its `core/alias` blocks. Matched with its exact casing only, so "Sten" is a name and "sten" is not. A name may belong to more than one entity, and a name with more words than a phrase is stored but never matched as a unit.
 _Avoid_: alias (which is the block type), label
 
 **Entity index**:
 The one `*EntityIndex` a process holds, mapping every loaded entity name to the entities known by it, for all languages at once. Not per spellchecker; see [ADR-0004](docs/adr/0004-one-shared-entity-index.md).
 _Avoid_: entity trie, entity cache
+
+**Entity recognition**:
+An entity name found in a checked text, reported at `LEVEL_ENTITY` whether or not the text would otherwise have been flagged, with the entity candidates as its suggestions. It claims its span from hunspell and from shorter corrections like a valid phrase.
+_Avoid_: entity match (for the reported thing), entity error
+
+**Entity candidate**:
+One entity offered on an entity recognition, as a suggestion carrying its title, description, uuid and type: the entities in the check's language if any are known by the name, otherwise those in every language, at most ten.
+_Avoid_: entity suggestion, match
 
 **Spellchecker**:
 The per-language `*Spellcheck`: one hunspell checker, with its pool of handles, four tries, and the compiled rules. One per supported language, per replica.

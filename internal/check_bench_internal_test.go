@@ -2,9 +2,11 @@ package internal
 
 import (
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/ttab/elephant-spell/postgres"
 )
 
@@ -25,10 +27,10 @@ var benchArticle = strings.Repeat(
 
 // benchSpellcheck returns a checker loaded with entries, guarded entries and
 // rules of the kind a real dictionary holds.
-func benchSpellcheck(b *testing.B) *Spellcheck {
+func benchSpellcheck(b *testing.B, opts ...SpellcheckOption) *Spellcheck {
 	b.Helper()
 
-	c := newCasingCheck(b)
+	c := newCasingCheck(b, opts...)
 
 	for i := range 500 {
 		c.AddPhrase(Phrase{
@@ -89,11 +91,98 @@ func benchSpellcheck(b *testing.B) *Spellcheck {
 	return c
 }
 
+// benchEntityCount is the size of the synthetic entity index, around what
+// the repository holds.
+const benchEntityCount = 50_000
+
+var (
+	benchGiven = []string{
+		"Anna", "Erik", "Lars", "Karin", "Maria", "Johan", "Eva", "Per",
+		"Sofia", "Anders", "Elin", "Mikael", "Sara", "Jonas", "Lena",
+		"Magnus", "Ida", "Fredrik", "Emma", "Henrik",
+	}
+	benchFamily = []string{
+		"Andersson", "Johansson", "Karlsson", "Nilsson", "Eriksson",
+		"Larsson", "Olsson", "Persson", "Svensson", "Gustafsson",
+		"Pettersson", "Jonsson", "Jansson", "Hansson", "Bengtsson",
+	}
+)
+
+// benchEntities returns an index of benchEntityCount synthetic entities:
+// mostly persons whose names are a given name, a family name and a
+// numbered family name, so that the common names are shared by many
+// entities, plus places and organisations named in benchArticle.
+func benchEntities(tb testing.TB) *EntityIndex {
+	tb.Helper()
+
+	x := NewEntityIndex(slog.New(slog.DiscardHandler))
+
+	named := []struct{ typ, title, description string }{
+		{"core/place", "Göteborg", "stad i Västra Götalands län"},
+		{"core/place", "Malmö", "stad i Skåne län"},
+		{"core/place", "Mexico City", "huvudstad i Mexiko"},
+		{
+			"core/organisation", "Sveriges kommuner och regioner",
+			"arbetsgivar- och intresseorganisation för kommuner och regioner",
+		},
+	}
+
+	languages := []string{"sv-se", "sv-se", "sv-se", "en-gb", "nb-no"}
+
+	var entities []Entity
+
+	for i, n := range named {
+		entities = append(entities, Entity{
+			UUID:        uuid.NewSHA1(uuid.Nil, fmt.Appendf(nil, "named-%d", i)),
+			Type:        n.typ,
+			Language:    "sv-se",
+			Title:       n.title,
+			Description: n.description,
+			Names:       []string{n.title},
+		})
+	}
+
+	for i := len(entities); i < benchEntityCount; i++ {
+		given := benchGiven[i%len(benchGiven)]
+		family := benchFamily[(i/len(benchGiven))%len(benchFamily)]
+
+		title := fmt.Sprintf("%s %s", given, family)
+		if i%3 != 0 {
+			title = fmt.Sprintf("%s %s%d", given, family, i)
+		}
+
+		entities = append(entities, Entity{
+			UUID:        uuid.NewSHA1(uuid.Nil, fmt.Appendf(nil, "person-%d", i)),
+			Type:        "core/person",
+			Language:    languages[i%len(languages)],
+			Title:       title,
+			Description: fmt.Sprintf("person nummer %d", i),
+			Names:       []string{title},
+		})
+	}
+
+	for _, language := range []string{"sv-se", "en-gb", "nb-no"} {
+		var batch []Entity
+
+		for _, e := range entities {
+			if e.Language == language {
+				batch = append(batch, e)
+			}
+		}
+
+		x.ReplaceLanguage(language, batch)
+	}
+
+	return x
+}
+
 // BenchmarkCheck measures Check on an article-sized text, and on the large
 // texts that used to take quadratic time: many guarded hits, and many
-// matches.
+// matches. Each case runs without entities and against an index of
+// benchEntityCount entities, a few of them named in the article.
 func BenchmarkCheck(b *testing.B) {
-	c := benchSpellcheck(b)
+	plain := benchSpellcheck(b)
+	withEntities := benchSpellcheck(b, WithEntityIndex(benchEntities(b)))
 
 	cases := []struct {
 		name       string
@@ -115,17 +204,28 @@ func BenchmarkCheck(b *testing.B) {
 		},
 	}
 
-	for _, tc := range cases {
-		b.Run(tc.name, func(b *testing.B) {
-			b.SetBytes(int64(len(tc.text)))
-			b.ReportAllocs()
+	checkers := []struct {
+		name string
+		c    *Spellcheck
+	}{
+		{"entities=0", plain},
+		{"entities=50k", withEntities},
+	}
 
-			for b.Loop() {
-				_, err := c.Check(b.Context(), tc.text, true, tc.customOnly, nil)
-				if err != nil {
-					b.Fatalf("check: %v", err)
+	for _, tc := range cases {
+		for _, ck := range checkers {
+			b.Run(tc.name+"/"+ck.name, func(b *testing.B) {
+				b.SetBytes(int64(len(tc.text)))
+				b.ReportAllocs()
+
+				for b.Loop() {
+					_, err := ck.c.Check(b.Context(), tc.text, true,
+						tc.customOnly, nil)
+					if err != nil {
+						b.Fatalf("check: %v", err)
+					}
 				}
-			}
-		})
+			})
+		}
 	}
 }

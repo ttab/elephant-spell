@@ -191,6 +191,75 @@ Response (using both the built-in Swedish dictionary and custom entries):
 }
 ```
 
+**Entities are reported too.** A name of a person, place or organisation
+known in the repository, found with its exact casing, comes back at
+`LEVEL_ENTITY` with one suggestion per candidate entity, whether or not the
+text would otherwise have been flagged:
+
+``` json
+POST twirp/elephant.spell.Check/Text
+
+{
+  "language": "sv-se",
+  "text": ["Anna Andersson besökte Stockholm."]
+}
+```
+
+``` json
+{
+  "misspelled": [
+    {
+      "entries": [
+        {
+          "text": "Anna Andersson",
+          "level": "LEVEL_ENTITY",
+          "spans": [{ "start": "0", "end": "14" }],
+          "suggestions": [
+            {
+              "text": "Anna Andersson",
+              "description": "längdskidåkare",
+              "uuid": "1e0e7b0a-6a3f-4c55-9d43-2a51f2d4c1a0",
+              "type": "core/person"
+            },
+            {
+              "text": "Anna Andersson",
+              "description": "regionråd (S), Region Skåne",
+              "uuid": "7c9a3f61-0b2d-4e8e-a1d4-5f6b7c8d9e01",
+              "type": "core/person"
+            }
+          ]
+        },
+        {
+          "text": "Stockholm",
+          "level": "LEVEL_ENTITY",
+          "spans": [{ "start": "23", "end": "32" }],
+          "suggestions": [
+            {
+              "text": "Stockholm",
+              "description": "Sveriges huvudstad",
+              "uuid": "3f2b8c1d-9e7a-4b6c-8d5e-0a1b2c3d4e5f",
+              "type": "core/place"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+**A `LEVEL_ENTITY` entry is not an error**: it is correct text with a choice
+attached, the "is this?" for tagging the article, and a client should not
+render it as a red underline. The candidates are the entities in the request's
+language when there are any, otherwise those in every language, ordered by
+title and then uuid, at most ten; the suggestion text is the entity's title.
+They come with the entry whether or not `suggestions` is set. Matching is
+case-sensitive, so "sten" is not the person "Sten", and `custom_only` does not
+suppress entities. An entity on the same text as a correction is merged into
+it, at `LEVEL_ERROR` if the correction is an error and otherwise at
+`LEVEL_ENTITY`. See
+[entity recognition](docs/architecture.md#entity-recognition).
+
 `accepted` lists words and phrases the user has already accepted in the
 client, as entities or otherwise. None of them is reported, in any of the
 request's texts, and each one also hides shorter corrections that overlap it
@@ -286,7 +355,7 @@ The custom dictionary can add previously unknown words and encourage the replace
 
 - **`common_mistakes`**: words/phrases that should be flagged and replaced with this entry's text.
 - **`forms`**: maps specific inflected mistakes to specific replacements (e.g. `"kriminalvårdsanstalten": "fängelset"`).
-- **`level`**: `LEVEL_ERROR` (default) for corrections, `LEVEL_SUGGESTION` for softer recommendations.
+- **`level`**: `LEVEL_ERROR` (default) for corrections, `LEVEL_SUGGESTION` for softer recommendations. `LEVEL_ENTITY` is reserved for entity recognitions.
 - **Pattern expansion**: `{A|B} {1|2}` in common mistakes expands to all combinations, useful for names with many variant spellings.
 
 Example entries showing these features:

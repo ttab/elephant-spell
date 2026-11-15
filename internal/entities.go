@@ -186,6 +186,28 @@ func (x *EntityIndex) Lookup(name string) []*Entity {
 	return entityTrieGet(x.trie, name)
 }
 
+// rlock takes the read lock and returns its release, for a reader that
+// looks up many names with lookupLocked. A nil index has nothing to lock.
+func (x *EntityIndex) rlock() func() {
+	if x == nil {
+		return func() {}
+	}
+
+	x.m.RLock()
+
+	return x.m.RUnlock
+}
+
+// lookupLocked is Lookup for a caller that already holds the read lock. A
+// nil index knows no names.
+func (x *EntityIndex) lookupLocked(name string) []*Entity {
+	if x == nil {
+		return nil
+	}
+
+	return entityTrieGet(x.trie, name)
+}
+
 // Get returns the loaded entity with this uuid.
 func (x *EntityIndex) Get(id uuid.UUID) (*Entity, bool) {
 	x.m.RLock()

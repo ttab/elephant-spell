@@ -6,6 +6,17 @@ linked PRs hold the detail.
 
 ## [v1.8.0] - Unreleased
 
+**Behaviour change (entities in `Text`):** a name of a person, place or
+organisation known in the repository, found with its exact casing, is now
+reported at the new `LEVEL_ENTITY` with one suggestion per candidate entity
+(its title, description, `uuid` and `type`), whether or not the text would
+otherwise have been flagged, under `custom_only` too. So "Stockholm" now gets
+an entry, and an unknown name that used to arrive as `LEVEL_ERROR` per word
+arrives as one `LEVEL_ENTITY` entry. A client must handle the new level and
+must not render it as an error; there is no flag that restores the old
+behaviour. It takes effect once entities are mirrored into the `entity`
+table. See [entity recognition](docs/architecture.md#entity-recognition).
+
 **Behaviour change (scope prefix and key-bound tokens):** `JWT_SCOPE_PREFIX`
 (`--jwt-scope-prefix`) is now stripped from the start of each scope only, where
 it used to be stripped at any word boundary inside a scope, and scopes are

@@ -1,7 +1,7 @@
 # Spell service guide
 
 The spell service combines the built-in hunspell dictionaries with a custom,
-editor-managed layer. That layer has two kinds of entity, each managed in its
+editor-managed layer. That layer has two kinds of item, each managed in its
 own section of the admin UI:
 
 - **[Dictionaries](dictionaries.md)** — words and phrases: corrections for
@@ -22,6 +22,21 @@ and digits, like `2o24`, is still checked.
 Words and phrases you accept in the article editor are not flagged again in
 that article, whatever their casing, but spell does not remember them. To keep
 a word from being flagged anywhere, add it to the [dictionary](dictionaries.md).
+
+## Names of people, places and organisations
+
+Spell knows the people, places and organisations in the repository, which
+are managed in eidos2 and only mirrored here: there is nothing to edit about
+them in this UI. When one of their names appears in a text, spell points it
+out with the entities it could be, so the article can be tagged with the right
+one. That is why a well-known name such as Stockholm is marked even though it
+is spelled correctly, and why a name hunspell does not know is no longer
+flagged as a misspelling. Such a mark is a question, "is this?", not an error.
+
+A name is only recognised with the casing it is stored in: "Sten" is the
+person, "sten" is not. The flip side is a word at the start of a sentence,
+where "Sten är tung" is recognised too, and a name typed in lower case, which
+is not.
 
 ## Moderation
 

@@ -101,12 +101,14 @@ The notification carries an id that nobody reads as data. **Losing a notificatio
                               │
                               ├── phrase tries: sliding 5-word window
                               ├── mistake tries
+                              ├── entity index: exact-cased names
                               ├── pattern rules (compiled RE2)
                               └── hunspell            ← skipped if custom_only
                               ▼
                         longest match wins,
                         context guards applied,
-                        accepted phrases dropped
+                        accepted phrases dropped,
+                        entities merged by text
 ```
 
 No database access is on this path. **A spellcheck is served entirely from memory**, which is why the serving half survives a database outage and why a replica's answers are only as current as its last successful drain.

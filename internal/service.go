@@ -147,6 +147,11 @@ func NewApplication(
 		maxExpansions = DefaultMaxExpansions
 	}
 
+	// One entity index for the whole process, not one per spellchecker:
+	// a check falls back to entities in other languages, so every
+	// spellchecker holds the same index.
+	entities := NewEntityIndex(p.Logger)
+
 	languages := make(map[string]*Spellcheck)
 
 	// Instantiate one spellchecker per language. Each checker loads its
@@ -172,6 +177,7 @@ func NewApplication(
 
 		spell, err := NewSpellcheck(code, checker,
 			WithMaxExpansions(maxExpansions),
+			WithEntityIndex(entities),
 			WithSpellcheckLogger(p.Logger.With("language", code)))
 		if err != nil {
 			return nil, fmt.Errorf("create spellchecker: %w", err)
@@ -179,10 +185,6 @@ func NewApplication(
 
 		languages[code] = spell
 	}
-
-	// One entity index for the whole process, not one per spellchecker:
-	// a check falls back to entities in other languages.
-	entities := NewEntityIndex(p.Logger)
 
 	metrics, err := NewMetrics(p.Registerer, languages, entities)
 	if err != nil {

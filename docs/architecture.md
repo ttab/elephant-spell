@@ -143,7 +143,7 @@ A failed prune is logged and not fatal; the lock is kept and the next tick retri
 
 ## The spellchecker
 
-One `*Spellcheck` per language, each holding a hunspell checker with its pool of handles, four tries, the loaded entries by text, a rule map and a count of the words the entries have added to hunspell, behind a single `sync.RWMutex`. Checks take the read lock; eventlog application takes the write lock.
+One `*Spellcheck` per language, each holding a hunspell checker with its pool of handles, four tries, the loaded entries by text, a rule map and a count of the words the entries have added to hunspell, behind a single `sync.RWMutex`, and a pointer to the process's one [entity index](#the-entity-index). Checks take the read lock; local eventlog application takes the write lock.
 
 ### Four tries, not one
 
@@ -198,7 +198,7 @@ Context guards are evaluated after the trie has located a match — `before`, `a
 
 `Check` stops with the context's error once the caller's context ends: between words in the hunspell pass, every 1024 phrases in the trie pass and between rules, and `Text` checks it between the texts of a request. A request the client has given up on no longer keeps hunspell busy.
 
-Every valid phrase, every accepted phrase and every reported mistake is then hidden from the hunspell pass by masking its byte span with `maskSpans`, so only that occurrence is skipped: a valid entry "hen" does not take the letters out of "hennes".
+Every valid phrase, every accepted phrase, every entity name and every reported mistake is then hidden from the hunspell pass by masking its byte span with `maskSpans`, so only that occurrence is skipped: a valid entry "hen" does not take the letters out of "hennes".
 
 #### Accepted phrases
 
@@ -208,7 +208,7 @@ Every valid phrase, every accepted phrase and every reported mistake is then hid
 - **On emission.** A kept correction whose case-folded text is accepted is not reported. This is needed as well as the span because `resolveLongest` keeps equal-length overlaps, so a rule on exactly "Mexico" survives an accepted "Mexico".
 - **In the hunspell pass.** The accepted window is masked with the other handled spans, so its words never reach hunspell, while the same letters inside another word still do.
 
-Accepted phrases are case-folded where entity names will not be: an accepted phrase only ever removes a flag, so a casing requirement would buy nothing and would stop a sentence-initial acceptance carrying over to the same word mid-sentence. They use the same five-word window as everything else; there is no derived window. `NewAcceptedPhrases` drops a phrase with more words than `MaxPhraseWords` and `Text` counts it in `spell_accepted_ignored_total`, since a client cannot count words the way the segmenter does and refusing would fail every check of the document over one acceptance. The limits a client can check for itself, `MaxAcceptedPhrases` (1000) and `MaxAcceptedPhraseBytes` (512), are refused with `InvalidArgument` on `accepted`. `Suggestions` has no such list; a client must not ask for suggestions on a span it has accepted.
+Accepted phrases are case-folded where entity names are not: an accepted phrase only ever removes a flag, so a casing requirement would buy nothing and would stop a sentence-initial acceptance carrying over to the same word mid-sentence. They use the same five-word window as everything else; there is no derived window. `NewAcceptedPhrases` drops a phrase with more words than `MaxPhraseWords` and `Text` counts it in `spell_accepted_ignored_total`, since a client cannot count words the way the segmenter does and refusing would fail every check of the document over one acceptance. The limits a client can check for itself, `MaxAcceptedPhrases` (1000) and `MaxAcceptedPhraseBytes` (512), are refused with `InvalidArgument` on `accepted`. `Suggestions` has no such list; a client must not ask for suggestions on a span it has accepted.
 
 ### The entity index
 
@@ -220,7 +220,19 @@ The index is a single exact-cased trie from entity name to every entity known by
 
 Checks take the index's read lock. Writers are serialised by a separate mutex and take the write lock only to change what readers see. A reload builds its new trie while checks go on reading the old one, and holds the write lock only for the swap, so memory holds both tries for the duration. The value under a name is never changed in place, so a lookup result stays valid after the lock is released. As with the entry tries, an emptied key is cleared with `Put(key, nil)`, because `Delete` panics on multi-byte keys in dghubble/trie v0.1.0.
 
-Nothing matches against the index yet. Matching entity names in `Check` and reporting them is a later step.
+#### Entity recognition
+
+Every spellchecker holds a pointer to the shared index (`WithEntityIndex`), and `Check` looks each phrase window up in it next to the entry tries, so recognition costs one more trie probe per window and no extra pass. The index's read lock is taken once around the whole window pass, inside the spellchecker's own; the index's writers never take a spellchecker's lock, so the two cannot deadlock.
+
+**Every entity name found in its exact casing is reported**, at `LEVEL_ENTITY`, whether or not the text would otherwise have been flagged: "Stockholm" is reported although hunspell knows it. The name is an entry candidate in `resolveLongest` like any other, so "Mexico City" suppresses the "Mexico" rule inside it and the person "Anna Andersson" suppresses the person "Anna", and its span is masked from hunspell like a valid phrase, so an unknown name is no longer one error per word. `custom_only` does not suppress entities: they are a custom result. An accepted phrase suppresses an entity like any other correction.
+
+**Exact casing is what makes reporting every match safe.** "Sten" is the person and "sten" is not; "By" and "Bra" likewise. Nothing folds case: there is no case-insensitive trie and no leading-case variants, which for entities would register "sten", "by" and "bra" as names. What is left is a capitalised ordinary word at the start of a sentence, which is recognised, and a miscased name ("zlatan ibrahimović"), which is not.
+
+The correction carries one suggestion per candidate: the entity's title verbatim as text, whatever name matched, with its description, uuid and raw type (`core/person`). **Candidates are the entities in the check's language if there are any, otherwise every entity known by the name**, ordered by title and then uuid, without promoting those that have a description, and capped at `MaxEntityCandidates` (10). They are attached whatever `TextRequest.suggestions` says, since they are what the correction is for, and they cost no hunspell call.
+
+An entity and another correction on the same text are reported as one entry: the correction's suggestions first, then the candidates, at `LEVEL_ERROR` if either is an error and otherwise at `LEVEL_ENTITY`, so an entity wins over a `LEVEL_SUGGESTION` entry or rule. This is the one place where corrections on the same text are merged rather than the first one reported as it is; an entry and a rule on the same text with no entity are still reported as the first of them, with the union of their spans.
+
+A stored correction level `Check` does not know is logged and reported as `LEVEL_ERROR` rather than as `LEVEL_UNSPECIFIED`.
 
 ### Pattern rules
 

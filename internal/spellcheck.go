@@ -52,6 +52,15 @@ func WithMaxExpansions(n int) SpellcheckOption {
 	}
 }
 
+// WithEntityIndex sets the entity index whose names Check recognises. The
+// index is shared by every spellchecker in the process; without one, Check
+// recognises no entities.
+func WithEntityIndex(x *EntityIndex) SpellcheckOption {
+	return func(s *Spellcheck) {
+		s.entities = x
+	}
+}
+
 // WithSpellcheckLogger sets the logger that reports common mistakes
 // AddPhrase skips. The default is slog.Default().
 func WithSpellcheckLogger(logger *slog.Logger) SpellcheckOption {
@@ -108,6 +117,9 @@ type Spellcheck struct {
 	hunspell *hunspell.Checker
 	// rules holds user-defined pattern rules keyed by rule id.
 	rules map[int64]*compiledRule
+	// entities is the process-wide entity index, or nil when no entities
+	// are recognised.
+	entities *EntityIndex
 }
 
 // AddRule compiles and registers a user-defined rule, replacing any existing
@@ -142,6 +154,9 @@ type candidateMatch struct {
 	start int
 	end   int
 	entry *spell.MisspelledEntry
+	// entity is set on an entity recognition, whose entry merges with any
+	// other correction reported for the same text.
+	entity bool
 }
 
 // ruleCandidates runs the user rules over the text and returns every match as a
@@ -163,7 +178,7 @@ func (s *Spellcheck) ruleCandidates(
 		}
 
 		for _, m := range matchRule(text, r) {
-			level, _ := entryLevelToRPC(r.level)
+			level := s.correctionLevel(r.level, "rule", r.name)
 
 			e := spell.MisspelledEntry{
 				Text:   text[m.start:m.end],
@@ -755,9 +770,16 @@ func appendSuggestions(
 	return list
 }
 
-// Check checks a text against the entries, the rules and, unless customOnly
-// is set, hunspell. It stops and returns the context's error when the context
-// ends.
+// Check checks a text against the entries, the rules, the entity index and,
+// unless customOnly is set, hunspell. It stops and returns the context's
+// error when the context ends.
+//
+// Every entity name found in its exact casing is reported at LEVEL_ENTITY
+// with its candidates (see entityCandidates), whether or not the text would
+// otherwise have been flagged and whatever withSuggestions says: the
+// candidates are what the correction is for. A name takes part in
+// longest-match resolution and keeps its words from hunspell. customOnly does
+// not suppress entities, which are a custom result.
 //
 // Nothing in accepted is reported. An accepted phrase is a known-good span
 // that suppresses shorter corrections overlapping it, no correction whose
@@ -800,6 +822,12 @@ func (s *Spellcheck) Check(
 		phrases int
 	)
 
+	// The entity index's read lock is taken once for the whole phrase
+	// pass, alongside the spellchecker's own. Entity candidates are
+	// worked out once per name in a check.
+	unlockEntities := s.entities.rlock()
+	entityCands := make(map[string][]*spell.Suggestion)
+
 	err := EachPhrase(textData, MaxPhraseWords, func(m PhraseMatch) bool {
 		phrases++
 
@@ -830,20 +858,47 @@ func (s *Spellcheck) Check(
 
 		ps, ci := s.lookupMistake(text)
 
-		entry := mistakeEntry(ps, masked, m.Start, m.End, text, ci,
+		entry := s.mistakeEntry(ps, masked, m.Start, m.End, text, ci,
 			withSuggestions)
-		if entry == nil {
+		if entry != nil {
+			entryCands = append(entryCands, candidateMatch{
+				start: m.Start, end: m.End, entry: entry,
+			})
+
+			handled = append(handled, span{start: m.Start, end: m.End})
+		}
+
+		// An entity name, in its exact casing, is reported whether or
+		// not the text would otherwise have been flagged, and claims its
+		// span from hunspell like a valid phrase. It joins the entry
+		// candidates right after any correction on the same window, and
+		// is merged with it when reported.
+		ents := s.entities.lookupLocked(text)
+		if len(ents) == 0 {
 			return true
 		}
 
+		cands, ok := entityCands[text]
+		if !ok {
+			cands = entityCandidates(s.lang, ents)
+			entityCands[text] = cands
+		}
+
 		entryCands = append(entryCands, candidateMatch{
-			start: m.Start, end: m.End, entry: entry,
+			start: m.Start, end: m.End, entity: true,
+			entry: &spell.MisspelledEntry{
+				Text:        text,
+				Level:       spell.CorrectionLevel_LEVEL_ENTITY,
+				Suggestions: slices.Clip(cands),
+			},
 		})
 
 		handled = append(handled, span{start: m.Start, end: m.End})
 
 		return true
 	})
+
+	unlockEntities()
 
 	// A segmenter error comes first; otherwise the context's, if it ended.
 	err = cmp.Or(err, ctxErr)
@@ -896,8 +951,14 @@ func (s *Spellcheck) Check(
 	// rather than searching for the text. The map is shared across the entry
 	// and rule groups so a text matched by both a dictionary entry and a rule is
 	// reported once, with the union of their spans.
+	//
+	// An entity recognition is the exception to reporting the first
+	// correction for a text as it is: it merges with whatever else is
+	// reported for the same text, so the one entry carries both the
+	// corrections and the entity candidates, at the more urgent level.
 	byText := make(map[string]*spell.MisspelledEntry)
 	seenSpans := make(map[spanKey]bool)
+	entityTexts := make(map[string]bool)
 
 	// Report spans in character (rune) offsets, not bytes, so clients can map
 	// them onto their own string model.
@@ -927,19 +988,29 @@ func (s *Spellcheck) Check(
 			key := spanKey{
 				text: c.entry.Text, start: span.Start, end: span.End,
 			}
+
+			e, ok := byText[c.entry.Text]
+
+			switch {
+			case !ok:
+				byText[c.entry.Text] = c.entry
+				res.Entries = append(res.Entries, c.entry)
+			case c.entity || entityTexts[c.entry.Text]:
+				mergeCorrection(e, c.entry)
+			}
+
+			if c.entity {
+				entityTexts[c.entry.Text] = true
+			}
+
 			if seenSpans[key] {
 				continue
 			}
 
 			seenSpans[key] = true
 
-			e, ok := byText[c.entry.Text]
 			if !ok {
-				c.entry.Spans = append(c.entry.Spans, span)
-				byText[c.entry.Text] = c.entry
-				res.Entries = append(res.Entries, c.entry)
-
-				continue
+				e = c.entry
 			}
 
 			e.Spans = append(e.Spans, span)
@@ -1088,7 +1159,7 @@ func (s *Spellcheck) Suggestions(
 // entries on one key report together: the suggestions of all of them,
 // deduplicated by text, and the level and status of the first entry with the
 // most severe level.
-func mistakeEntry(
+func (s *Spellcheck) mistakeEntry(
 	ps []*Phrase, source string, start, end int, text string, ci bool,
 	withSuggestions bool,
 ) *spell.MisspelledEntry {
@@ -1103,7 +1174,7 @@ func mistakeEntry(
 			continue
 		}
 
-		level, _ := entryLevelToRPC(p.Level)
+		level := s.correctionLevel(p.Level, "entry", p.Text)
 
 		switch {
 		case entry == nil:
@@ -1125,6 +1196,114 @@ func mistakeEntry(
 	}
 
 	return entry
+}
+
+// correctionLevel converts a stored level to the level a correction is
+// reported at. A level it does not know is logged and reported as an error,
+// the most visible level, rather than as LEVEL_UNSPECIFIED, which a client
+// may not render at all.
+func (s *Spellcheck) correctionLevel(
+	level postgres.EntryLevel, kind, name string,
+) spell.CorrectionLevel {
+	l, err := entryLevelToRPC(level)
+	if err != nil {
+		s.logger.Error("report correction with unknown level as an error",
+			"language", s.lang, "kind", kind, "name", name,
+			elephantine.LogKeyError, err)
+
+		return spell.CorrectionLevel_LEVEL_ERROR
+	}
+
+	return l
+}
+
+// MaxEntityCandidates is the most candidate entities a recognised name is
+// reported with.
+const MaxEntityCandidates = 10
+
+// entityCandidates returns the suggestions for a recognised entity name in a
+// check in language: the entities in that language if there are any,
+// otherwise every entity known by the name, ordered by title and then uuid
+// and capped at MaxEntityCandidates. The suggestion is the title verbatim,
+// whatever name matched.
+//
+// Own-language candidates come first by construction, since they are
+// returned alone whenever there are any. Candidates with a description are
+// deliberately not promoted.
+func entityCandidates(language string, ents []*Entity) []*spell.Suggestion {
+	pool := make([]*Entity, 0, len(ents))
+
+	for _, e := range ents {
+		if strings.EqualFold(e.Language, language) {
+			pool = append(pool, e)
+		}
+	}
+
+	if len(pool) == 0 {
+		pool = append(pool, ents...)
+	}
+
+	slices.SortFunc(pool, func(a, b *Entity) int {
+		return cmp.Or(
+			strings.Compare(a.Title, b.Title),
+			strings.Compare(a.UUID.String(), b.UUID.String()),
+		)
+	})
+
+	pool = pool[:min(len(pool), MaxEntityCandidates)]
+
+	out := make([]*spell.Suggestion, len(pool))
+
+	for i, e := range pool {
+		out[i] = &spell.Suggestion{
+			Text:        e.Title,
+			Description: e.Description,
+			Uuid:        e.UUID.String(),
+			Type:        e.Type,
+		}
+	}
+
+	return out
+}
+
+// levelRank orders correction levels by urgency: an error before an entity,
+// an entity before a suggestion.
+func levelRank(level spell.CorrectionLevel) int {
+	switch level {
+	case spell.CorrectionLevel_LEVEL_ERROR:
+		return 3
+	case spell.CorrectionLevel_LEVEL_ENTITY:
+		return 2
+	case spell.CorrectionLevel_LEVEL_SUGGESTION:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// mergeCorrection merges src, reported for the same text as dst, into dst
+// when one of them is an entity recognition: dst gets the suggestions it
+// does not already have, the more urgent of the two levels, and src's status
+// if it has none of its own. Entity candidates share a text and differ by
+// uuid, so suggestions are told apart by both.
+func mergeCorrection(dst, src *spell.MisspelledEntry) {
+	for _, sg := range src.Suggestions {
+		if slices.ContainsFunc(dst.Suggestions, func(e *spell.Suggestion) bool {
+			return e.Text == sg.Text && e.Uuid == sg.Uuid
+		}) {
+			continue
+		}
+
+		dst.Suggestions = append(dst.Suggestions, sg)
+	}
+
+	if levelRank(src.Level) > levelRank(dst.Level) {
+		dst.Level = src.Level
+	}
+
+	if dst.Status == "" {
+		dst.Status = src.Status
+	}
 }
 
 // containsKey reports whether text matches one of keys, comparing

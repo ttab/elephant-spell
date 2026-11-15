@@ -51,6 +51,11 @@ func (a *Application) ListRules(
 		pattern = "%" + req.Query + "%"
 	}
 
+	status, err := entryStatusFilter(req.Status)
+	if err != nil {
+		return nil, err
+	}
+
 	limit, offset, err := pageWindow(req.Page, req.PageSize)
 	if err != nil {
 		return nil, err
@@ -59,7 +64,7 @@ func (a *Application) ListRules(
 	rows, err := a.q.ListRules(ctx, postgres.ListRulesParams{
 		Language: pg.TextOrNull(lookupLanguage(req.Language)),
 		Query:    pg.TextOrNull(pattern),
-		Status:   pg.TextOrNull(req.Status),
+		Status:   status,
 		Limit:    limit,
 		Offset:   offset,
 	})
@@ -135,8 +140,9 @@ func (a *Application) SetRule(
 		return nil, rpc.RequiredArgument("rule.name")
 	}
 
-	if req.Rule.Status == "" {
-		return nil, rpc.RequiredArgument("rule.status")
+	status, err := entryStatusArgument("rule.status", req.Rule.Status)
+	if err != nil {
+		return nil, err
 	}
 
 	if req.Rule.Pattern == "" {
@@ -171,7 +177,7 @@ func (a *Application) SetRule(
 		id, err = q.InsertRule(ctx, postgres.InsertRuleParams{
 			Language:    language,
 			Name:        req.Rule.Name,
-			Status:      req.Rule.Status,
+			Status:      status,
 			Description: req.Rule.Description,
 			Level:       level,
 			Pattern:     req.Rule.Pattern,
@@ -187,7 +193,7 @@ func (a *Application) SetRule(
 		stored, err := q.UpdateRule(ctx, postgres.UpdateRuleParams{
 			ID:          id,
 			Name:        req.Rule.Name,
-			Status:      req.Rule.Status,
+			Status:      status,
 			Description: req.Rule.Description,
 			Level:       level,
 			Pattern:     req.Rule.Pattern,
@@ -236,8 +242,9 @@ func (a *Application) SetRuleStatus(
 		return nil, rpc.RequiredArgument("id")
 	}
 
-	if req.Status == "" {
-		return nil, rpc.RequiredArgument("status")
+	status, err := entryStatusArgument("status", req.Status)
+	if err != nil {
+		return nil, err
 	}
 
 	tx, err := a.db.Begin(ctx)
@@ -251,7 +258,7 @@ func (a *Application) SetRuleStatus(
 
 	language, err := q.SetRuleStatus(ctx, postgres.SetRuleStatusParams{
 		ID:        req.Id,
-		Status:    req.Status,
+		Status:    status,
 		Updated:   pgtype.Timestamptz{Time: time.Now(), Valid: true},
 		UpdatedBy: auth.Claims.Subject,
 	})

@@ -26,6 +26,16 @@ CREATE TYPE public.entry_level AS ENUM (
 );
 
 
+--
+-- Name: entry_status; Type: TYPE; Schema: public; Owner: -
+--
+
+CREATE TYPE public.entry_status AS ENUM (
+    'pending',
+    'accepted'
+);
+
+
 SET default_tablespace = '';
 
 SET default_table_access_method = heap;
@@ -37,7 +47,7 @@ SET default_table_access_method = heap;
 CREATE TABLE public.entry (
     language text NOT NULL,
     entry text NOT NULL,
-    status text NOT NULL,
+    status public.entry_status DEFAULT 'pending'::public.entry_status NOT NULL,
     description text NOT NULL,
     common_mistakes text[],
     level public.entry_level DEFAULT 'error'::public.entry_level NOT NULL,
@@ -95,7 +105,7 @@ CREATE TABLE public.rule (
     id bigint NOT NULL,
     language text NOT NULL,
     name text NOT NULL,
-    status text NOT NULL,
+    status public.entry_status DEFAULT 'pending'::public.entry_status NOT NULL,
     description text NOT NULL,
     level public.entry_level DEFAULT 'error'::public.entry_level NOT NULL,
     pattern text NOT NULL,
@@ -159,6 +169,14 @@ ALTER TABLE ONLY public.job_lock
 
 ALTER TABLE ONLY public.rule
     ADD CONSTRAINT rule_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: schema_version schema_version_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.schema_version
+    ADD CONSTRAINT schema_version_pkey PRIMARY KEY (version);
 
 
 --

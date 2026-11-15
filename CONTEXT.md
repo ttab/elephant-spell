@@ -51,7 +51,7 @@ Whether a match is reported as an error or as a suggestion. The API spells it `C
 _Avoid_: severity, priority
 
 **Status**:
-An entry's or rule's moderation state — `pending` until the quality desk accepts it, `approved` after. **An entry is used for spellchecking regardless of status**; the status is surfaced on the correction so a client can flag one that came from an unreviewed entry.
+An entry's or rule's moderation state — `pending` until the quality desk accepts it, `accepted` after, and nothing else: the column is the `entry_status` enum and a write with any other value is refused. **An entry is used for spellchecking regardless of status**; the status is surfaced on the correction so a client can flag one that came from an unreviewed entry.
 _Avoid_: state, review state, approval
 
 **Moderation**:

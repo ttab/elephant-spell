@@ -288,9 +288,9 @@ func statusOptions(current string) []statusOption {
 
 	return []statusOption{
 		{
-			Value:    "accepted",
+			Value:    statusAccepted,
 			Label:    howdah.TL("Accepted", "Accepted"),
-			Selected: current == "accepted",
+			Selected: current == statusAccepted,
 		},
 		{
 			Value:    statusPending,

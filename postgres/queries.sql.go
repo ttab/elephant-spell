@@ -146,7 +146,7 @@ RETURNING id
 type InsertRuleParams struct {
 	Language    string
 	Name        string
-	Status      string
+	Status      EntryStatus
 	Description string
 	Level       EntryLevel
 	Pattern     string
@@ -218,7 +218,7 @@ WHERE
                 OR description ILIKE $2
                 OR array_to_string(common_mistakes, ' ') ILIKE $2
         ))
-        AND ($3::text IS NULL OR status = $3)
+        AND ($3::entry_status IS NULL OR status = $3)
 ORDER BY language, entry
 LIMIT $5::bigint OFFSET $4::bigint
 `
@@ -226,7 +226,7 @@ LIMIT $5::bigint OFFSET $4::bigint
 type ListEntriesParams struct {
 	Language pgtype.Text
 	Query    pgtype.Text
-	Status   pgtype.Text
+	Status   NullEntryStatus
 	Offset   int64
 	Limit    int64
 }
@@ -312,7 +312,7 @@ WHERE
                 OR pattern ILIKE $2
                 OR replacement ILIKE $2
         ))
-        AND ($3::text IS NULL OR status = $3)
+        AND ($3::entry_status IS NULL OR status = $3)
 ORDER BY language, name
 LIMIT $5::bigint OFFSET $4::bigint
 `
@@ -320,7 +320,7 @@ LIMIT $5::bigint OFFSET $4::bigint
 type ListRulesParams struct {
 	Language pgtype.Text
 	Query    pgtype.Text
-	Status   pgtype.Text
+	Status   NullEntryStatus
 	Offset   int64
 	Limit    int64
 }
@@ -580,7 +580,7 @@ INSERT INTO entry(
 type SetEntryParams struct {
 	Language       string
 	Entry          string
-	Status         string
+	Status         EntryStatus
 	Description    string
 	CommonMistakes []string
 	Level          EntryLevel
@@ -611,7 +611,7 @@ WHERE language = $4 AND entry = $5
 `
 
 type SetEntryStatusParams struct {
-	Status    string
+	Status    EntryStatus
 	Updated   pgtype.Timestamptz
 	UpdatedBy string
 	Language  string
@@ -643,7 +643,7 @@ RETURNING language
 `
 
 type SetRuleStatusParams struct {
-	Status    string
+	Status    EntryStatus
 	Updated   pgtype.Timestamptz
 	UpdatedBy string
 	ID        int64
@@ -680,7 +680,7 @@ RETURNING language
 
 type UpdateRuleParams struct {
 	Name        string
-	Status      string
+	Status      EntryStatus
 	Description string
 	Level       EntryLevel
 	Pattern     string

@@ -246,7 +246,7 @@ POST twirp/elephant.spell.Dictionaries/SetEntry
   "entry": {
     "language": "sv-se",
     "text": "Belarus",
-    "status": "approved",
+    "status": "accepted",
     "description": "Vitryssland var det gamla namnet på Belarus",
     "common_mistakes": ["Vitryssland"]
   }
@@ -268,7 +268,7 @@ Example entries showing these features:
     {
       "language": "sv-se",
       "text": "fängelse",
-      "status": "approved",
+      "status": "accepted",
       "description": "Skriv fängelse och inte kriminalvårdsanstalt.",
       "common_mistakes": ["kriminalvårdsanstalt"],
       "level": "LEVEL_ERROR",
@@ -280,7 +280,7 @@ Example entries showing these features:
     {
       "language": "sv-se",
       "text": "Muammar Gaddafi",
-      "status": "approved",
+      "status": "accepted",
       "common_mistakes": [
         "{Mohammar|Mohammer|Muammar|Muhammar|Muhammer} {Gadaffi|Ghadaffi|Ghadafi|Kadhaffi|Kadhafi|Khadaffi}"
       ],
@@ -289,7 +289,7 @@ Example entries showing these features:
     {
       "language": "sv-se",
       "text": "relik",
-      "status": "approved",
+      "status": "accepted",
       "description": "Relik har religiös betydelse. En kroppsdel eller ett föremål som vördas. Relikt är mer allmänt en kvarleva.",
       "common_mistakes": ["relikt"],
       "level": "LEVEL_SUGGESTION"

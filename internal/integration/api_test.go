@@ -46,7 +46,7 @@ func TestAPI(t *testing.T) {
 			Entry: &spellapi.CustomEntry{
 				Language:      "sv-se",
 				Text:          text,
-				Status:        "approved",
+				Status:        "accepted",
 				Description:   "a small country",
 				Level:         spellapi.CorrectionLevel_LEVEL_ERROR,
 				CaseSensitive: true,
@@ -181,7 +181,7 @@ func TestAPI(t *testing.T) {
 			Entry: &spellapi.CustomEntry{
 				Language:       "sv-se",
 				Text:           entry,
-				Status:         "approved",
+				Status:         "accepted",
 				CommonMistakes: []string{mistake},
 				Level:          spellapi.CorrectionLevel_LEVEL_ERROR,
 			},
@@ -214,7 +214,7 @@ func TestAPI(t *testing.T) {
 			Entry: &spellapi.CustomEntry{
 				Language: "sv-se",
 				Text:     text,
-				Status:   "approved",
+				Status:   "accepted",
 				Level:    spellapi.CorrectionLevel_LEVEL_SUGGESTION,
 			},
 		})
@@ -249,7 +249,7 @@ func TestAPI(t *testing.T) {
 			{"set unknown language", func() error {
 				_, err := stack.Dictionaries.SetEntry(ctx, &spellapi.SetEntryRequest{
 					Entry: &spellapi.CustomEntry{
-						Language: "zz-zz", Text: "x", Status: "approved",
+						Language: "zz-zz", Text: "x", Status: "accepted",
 					},
 				})
 
@@ -257,7 +257,7 @@ func TestAPI(t *testing.T) {
 			}},
 			{"set missing text", func() error {
 				_, err := stack.Dictionaries.SetEntry(ctx, &spellapi.SetEntryRequest{
-					Entry: &spellapi.CustomEntry{Language: "sv-se", Status: "approved"},
+					Entry: &spellapi.CustomEntry{Language: "sv-se", Status: "accepted"},
 				})
 
 				return err
@@ -272,7 +272,7 @@ func TestAPI(t *testing.T) {
 			{"set invalid level", func() error {
 				_, err := stack.Dictionaries.SetEntry(ctx, &spellapi.SetEntryRequest{
 					Entry: &spellapi.CustomEntry{
-						Language: "sv-se", Text: "x", Status: "approved",
+						Language: "sv-se", Text: "x", Status: "accepted",
 						Level: spellapi.CorrectionLevel(99),
 					},
 				})
@@ -307,6 +307,62 @@ func TestAPI(t *testing.T) {
 			{"suggestions missing text", func() error {
 				_, err := stack.Check.Suggestions(ctx,
 					&spellapi.SuggestionsRequest{Language: "sv-se"})
+
+				return err
+			}},
+			// The moderation status is "pending" or "accepted". Anything
+			// else used to be stored and silently left the moderation queue.
+			{"set entry unknown status", func() error {
+				_, err := stack.Dictionaries.SetEntry(ctx, &spellapi.SetEntryRequest{
+					Entry: &spellapi.CustomEntry{
+						Language: "sv-se", Text: "x", Status: "approved",
+					},
+				})
+
+				return err
+			}},
+			{"set entry status unknown status", func() error {
+				_, err := stack.Dictionaries.SetEntryStatus(ctx,
+					&spellapi.SetEntryStatusRequest{
+						Language: "sv-se", Text: "Liechtenstein",
+						Status: "Accepted",
+					})
+
+				return err
+			}},
+			{"set entry status missing status", func() error {
+				_, err := stack.Dictionaries.SetEntryStatus(ctx,
+					&spellapi.SetEntryStatusRequest{
+						Language: "sv-se", Text: "Liechtenstein",
+					})
+
+				return err
+			}},
+			{"set rule unknown status", func() error {
+				_, err := stack.Rules.SetRule(ctx, &spellapi.SetRuleRequest{
+					Rule: &spellapi.Rule{
+						Language: "sv-se", Name: "x", Status: "approved",
+						Pattern: "{digit} mm", Replacement: "{1} millimeter",
+					},
+				})
+
+				return err
+			}},
+			{"set rule status unknown status", func() error {
+				_, err := stack.Rules.SetRuleStatus(ctx,
+					&spellapi.SetRuleStatusRequest{Id: 1, Status: "aproved"})
+
+				return err
+			}},
+			{"list entries unknown status", func() error {
+				_, err := stack.Dictionaries.ListEntries(ctx,
+					&spellapi.ListEntriesRequest{Status: "approved"})
+
+				return err
+			}},
+			{"list rules unknown status", func() error {
+				_, err := stack.Rules.ListRules(ctx,
+					&spellapi.ListRulesRequest{Status: "approved"})
 
 				return err
 			}},
@@ -367,7 +423,7 @@ func TestAPI(t *testing.T) {
 				Entry: &spellapi.CustomEntry{
 					Language: "sv-se",
 					Text:     "Borås",
-					Status:   "approved",
+					Status:   "accepted",
 					Level:    spellapi.CorrectionLevel_LEVEL_ERROR,
 				},
 			})

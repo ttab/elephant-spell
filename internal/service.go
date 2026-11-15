@@ -782,7 +782,7 @@ func (a *Application) GetEntry(
 	entry := &spell.CustomEntry{
 		Language:       row.Language,
 		Text:           row.Entry,
-		Status:         row.Status,
+		Status:         string(row.Status),
 		Description:    row.Description,
 		CommonMistakes: row.CommonMistakes,
 		Level:          level,
@@ -885,6 +885,11 @@ func (a *Application) ListEntries(
 		pattern = "%" + req.Query + "%"
 	}
 
+	status, err := entryStatusFilter(req.Status)
+	if err != nil {
+		return nil, err
+	}
+
 	limit, offset, err := pageWindow(req.Page, req.PageSize)
 	if err != nil {
 		return nil, err
@@ -893,7 +898,7 @@ func (a *Application) ListEntries(
 	rows, err := a.q.ListEntries(ctx, postgres.ListEntriesParams{
 		Language: pg.TextOrNull(lookupLanguage(req.Language)),
 		Query:    pg.TextOrNull(pattern),
-		Status:   pg.TextOrNull(req.Status),
+		Status:   status,
 		Limit:    limit,
 		Offset:   offset,
 	})
@@ -929,7 +934,7 @@ func (a *Application) ListEntries(
 		res.Entries[i] = &spell.CustomEntry{
 			Language:       row.Language,
 			Text:           row.Entry,
-			Status:         row.Status,
+			Status:         string(row.Status),
 			Description:    row.Description,
 			CommonMistakes: row.CommonMistakes,
 			Level:          level,
@@ -967,8 +972,9 @@ func (a *Application) SetEntry(
 		return nil, rpc.RequiredArgument("entry.text")
 	}
 
-	if req.Entry.Status == "" {
-		return nil, rpc.RequiredArgument("entry.status")
+	status, err := entryStatusArgument("entry.status", req.Entry.Status)
+	if err != nil {
+		return nil, err
 	}
 
 	err = a.entryLimitsArgument("entry.",
@@ -994,7 +1000,7 @@ func (a *Application) SetEntry(
 	err = q.SetEntry(ctx, postgres.SetEntryParams{
 		Language:       language,
 		Entry:          req.Entry.Text,
-		Status:         req.Entry.Status,
+		Status:         status,
 		Description:    req.Entry.Description,
 		CommonMistakes: req.Entry.CommonMistakes,
 		Level:          level,
@@ -1074,8 +1080,9 @@ func (a *Application) SetEntryStatus(
 		return nil, rpc.RequiredArgument("text")
 	}
 
-	if req.Status == "" {
-		return nil, rpc.RequiredArgument("status")
+	status, err := entryStatusArgument("status", req.Status)
+	if err != nil {
+		return nil, err
 	}
 
 	tx, err := a.db.Begin(ctx)
@@ -1090,7 +1097,7 @@ func (a *Application) SetEntryStatus(
 	affected, err := q.SetEntryStatus(ctx, postgres.SetEntryStatusParams{
 		Language:  language,
 		Entry:     req.Text,
-		Status:    req.Status,
+		Status:    status,
 		Updated:   pgtype.Timestamptz{Time: time.Now(), Valid: true},
 		UpdatedBy: auth.Claims.Subject,
 	})
@@ -1131,7 +1138,7 @@ func ruleToRPC(r postgres.Rule) (*spell.Rule, error) {
 		Id:          r.ID,
 		Language:    r.Language,
 		Name:        r.Name,
-		Status:      r.Status,
+		Status:      string(r.Status),
 		Description: r.Description,
 		Level:       level,
 		Pattern:     r.Pattern,
@@ -1165,6 +1172,42 @@ func entryLevelFromRPC(level spell.CorrectionLevel) (postgres.EntryLevel, error)
 	}
 
 	return l, nil
+}
+
+// entryStatusArgument checks a moderation status from a request. The column
+// is an enum, so an unknown status would otherwise fail as an internal
+// database error; worse, before the enum anything other than "pending" was
+// stored and silently left the moderation queue. An empty status is a missing
+// argument, anything other than "pending" or "accepted" an invalid one.
+func entryStatusArgument(field string, status string) (postgres.EntryStatus, error) {
+	s := postgres.EntryStatus(status)
+
+	switch s {
+	case postgres.EntryStatusPending, postgres.EntryStatusAccepted:
+		return s, nil
+	case "":
+		return "", rpc.RequiredArgument(field)
+	default:
+		return "", rpc.InvalidArgumentf(field,
+			"status must be %q or %q, not %q",
+			postgres.EntryStatusPending, postgres.EntryStatusAccepted,
+			status)
+	}
+}
+
+// entryStatusFilter checks an optional moderation status filter from a list
+// request. An empty status lists every status.
+func entryStatusFilter(status string) (postgres.NullEntryStatus, error) {
+	if status == "" {
+		return postgres.NullEntryStatus{}, nil
+	}
+
+	s, err := entryStatusArgument("status", status)
+	if err != nil {
+		return postgres.NullEntryStatus{}, err
+	}
+
+	return postgres.NullEntryStatus{EntryStatus: s, Valid: true}, nil
 }
 
 func entryLevelToRPC(level postgres.EntryLevel) (spell.CorrectionLevel, error) {

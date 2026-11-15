@@ -346,7 +346,7 @@ func ruleDefFromRule(r postgres.Rule) RuleDef {
 		Replacement: r.Replacement,
 		Description: r.Description,
 		Level:       r.Level,
-		Status:      r.Status,
+		Status:      string(r.Status),
 	}
 
 	if r.Data != nil {
@@ -381,7 +381,7 @@ func entryAsPhrase(e postgres.Entry) Phrase {
 		CommonMistakes: e.CommonMistakes,
 		Level:          e.Level,
 		Forms:          forms,
-		Status:         e.Status,
+		Status:         string(e.Status),
 		CaseSensitive:  caseSensitive,
 		Guards:         g,
 	}

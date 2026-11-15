@@ -232,6 +232,8 @@ Three Twirp services, all mounted through `elephantine.APIServer` with `ServiceA
 
 Every RPC lower-cases the language code it is given, so `SV-SE` and `sv-se` name the same dictionary for writes, reads and checks alike. A write (`SetEntry`, `SetEntryStatus`, `RenameEntry`, `DeleteEntry`, `SetRule`) refuses a language with no spellchecker with `InvalidArgument`. A rule keeps the language it was created in: `SetRule` refuses an update that names another one.
 
+A moderation status is `pending` or `accepted`. `SetEntry`, `SetEntryStatus`, `SetRule` and `SetRuleStatus` refuse anything else with `InvalidArgument`, and `ListEntries` and `ListRules` refuse it as a `status` filter. The moderation queue counts and lists exactly the `pending` rows, so a misspelt status used to take an item out of the queue without a trace; the `entry_status` enum on both tables is the storage half of the same guarantee.
+
 `ListEntries` and `ListRules` return pages of `page_size` rows, 100 when it is unset and at most `MaxPageSize` (500) — a larger size is capped, not refused. A negative `page` is refused with `InvalidArgument`.
 
 ### One implementation, two mounts
@@ -252,8 +254,8 @@ An unauthenticated or unparseable token is answered `unauthenticated` (401). `pe
 
 | Table | Holds |
 |---|---|
-| `entry` | Custom dictionary entries, keyed by `(language, entry)`. Forms, common mistakes, guards and the rule body live in a jsonb `data` column. |
-| `rule` | Pattern rules, keyed by a sequential id, with `language` indexed. |
+| `entry` | Custom dictionary entries, keyed by `(language, entry)`. Forms, common mistakes and guards live in a jsonb `data` column. `level` is the `entry_level` enum and `status` the `entry_status` enum (`pending`, `accepted`). |
+| `rule` | Pattern rules, keyed by a sequential id, with `language` indexed. `level` and `status` share the entry table's enums. |
 | `eventlog` | The change feed. `(language, entry, deleted, kind)`; no payload. `kind` routes an event to the word or the rule store — rules used to live on the entry row, and [ADR-0003](adr/0003-rules-live-in-their-own-table.md) says what that cost. |
 | `job_lock` | The `eventlog-prune` lock, and any future one. |
 | `schema_version` | tern's migration state. |

@@ -53,10 +53,52 @@ func (ns NullEntryLevel) Value() (driver.Value, error) {
 	return string(ns.EntryLevel), nil
 }
 
+type EntryStatus string
+
+const (
+	EntryStatusPending  EntryStatus = "pending"
+	EntryStatusAccepted EntryStatus = "accepted"
+)
+
+func (e *EntryStatus) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = EntryStatus(s)
+	case string:
+		*e = EntryStatus(s)
+	default:
+		return fmt.Errorf("unsupported scan type for EntryStatus: %T", src)
+	}
+	return nil
+}
+
+type NullEntryStatus struct {
+	EntryStatus EntryStatus
+	Valid       bool // Valid is true if EntryStatus is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullEntryStatus) Scan(value interface{}) error {
+	if value == nil {
+		ns.EntryStatus, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.EntryStatus.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullEntryStatus) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.EntryStatus), nil
+}
+
 type Entry struct {
 	Language       string
 	Entry          string
-	Status         string
+	Status         EntryStatus
 	Description    string
 	CommonMistakes []string
 	Level          EntryLevel
@@ -85,7 +127,7 @@ type Rule struct {
 	ID          int64
 	Language    string
 	Name        string
-	Status      string
+	Status      EntryStatus
 	Description string
 	Level       EntryLevel
 	Pattern     string

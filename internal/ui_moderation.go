@@ -283,7 +283,7 @@ func (d *DictionariesUI) moderationPage(
 func (d *DictionariesUI) moderationAccept(
 	ctx context.Context, w http.ResponseWriter, r *http.Request,
 ) (*howdah.Page, error) {
-	return d.moderate(ctx, w, r, d.moderationAction("accepted"))
+	return d.moderate(ctx, w, r, d.moderationAction(statusAccepted))
 }
 
 // moderationReject removes a pending word or rule.

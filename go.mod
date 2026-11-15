@@ -12,7 +12,7 @@ require (
 	github.com/ory/dockertest/v3 v3.12.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/ttab/clitools v1.1.1
-	github.com/ttab/elephant-api v0.29.0
+	github.com/ttab/elephant-api v0.29.2
 	github.com/ttab/elephantine v0.32.0
 	github.com/ttab/eltest v0.5.0
 	github.com/ttab/howdah v0.5.3

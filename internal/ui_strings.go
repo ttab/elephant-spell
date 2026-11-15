@@ -1,5 +1,7 @@
 package internal
 
+import "github.com/ttab/elephant-spell/postgres"
+
 // The string values the web UI shares with the templates and the API. They are
 // named here rather than repeated as literals so that a template and the
 // handler feeding it cannot drift apart on a spelling.
@@ -11,9 +13,13 @@ const (
 	uiLevelSuggestion = "suggestion"
 )
 
-// Moderation statuses. An entry or rule starts as pending so that additions go
-// through moderation before taking effect.
-const statusPending = "pending"
+// Moderation statuses, as the entry_status enum spells them. An entry or rule
+// starts as pending so that additions go through the moderation queue; it is
+// used for checking whatever its status.
+const (
+	statusPending  = string(postgres.EntryStatusPending)
+	statusAccepted = string(postgres.EntryStatusAccepted)
+)
 
 // Flash message types, which the templates turn into a style.
 const (

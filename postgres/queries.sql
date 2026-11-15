@@ -52,7 +52,7 @@ WHERE
                 OR description ILIKE @query
                 OR array_to_string(common_mistakes, ' ') ILIKE @query
         ))
-        AND (sqlc.narg('status')::text IS NULL OR status = @status)
+        AND (sqlc.narg('status')::entry_status IS NULL OR status = @status)
 ORDER BY language, entry
 LIMIT sqlc.arg('limit')::bigint OFFSET sqlc.arg('offset')::bigint;
 
@@ -163,7 +163,7 @@ WHERE
                 OR pattern ILIKE @query
                 OR replacement ILIKE @query
         ))
-        AND (sqlc.narg('status')::text IS NULL OR status = @status)
+        AND (sqlc.narg('status')::entry_status IS NULL OR status = @status)
 ORDER BY language, name
 LIMIT sqlc.arg('limit')::bigint OFFSET sqlc.arg('offset')::bigint;
 

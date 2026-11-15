@@ -24,6 +24,16 @@ update whose language differs from the rule's own with `InvalidArgument` on
 `InvalidArgument` and cap `page_size` at 500. See
 [RPC surface and scopes](docs/architecture.md#rpc-surface-and-scopes).
 
+**Behaviour change (moderation status):** a status is `pending` or
+`accepted`, and `SetEntry`, `SetEntryStatus`, `SetRule` and `SetRuleStatus`
+refuse anything else with `InvalidArgument` on the status field, as
+`ListEntries` and `ListRules` do for a `status` filter. Any string used to be
+stored, and anything but `pending` silently left the moderation queue. The
+README's examples said `approved`; the UI has always written `accepted`,
+so a client matching `MisspelledEntry.status` against `approved` has to match
+`accepted`. The migration below maps every stored status other than `pending`
+to `accepted`.
+
 **Behaviour change (five-word phrase limit):** `SetEntry` and `RenameEntry`
 refuse an entry text, common mistake (after `{A|B}` expansion) or form with
 more than five words with `InvalidArgument` naming the field (`entry.text`,
@@ -52,6 +62,17 @@ for the old behaviour. See
 [the hunspell handle pool](docs/architecture.md#the-hunspell-handle-pool) and
 [hunspell handle pools](docs/observability.md#hunspell-handle-pools) for the
 new `spell_hunspell_*` metrics.
+
+**Migrations:**
+
+- `schema/008_entry_status.sql` sets every `entry` and `rule` status other
+  than `pending` to `accepted`, then turns both `status` columns into the new
+  `entry_status` enum (`pending`, `accepted`), `NOT NULL` with default
+  `pending`. Run it before the deploy: the new code writes and filters on the
+  enum. No maintenance window; it rewrites both tables under a short lock. Its
+  rollback returns the columns to `text` but cannot restore the values it
+  mapped, so count them first:
+  `SELECT status, count(*) FROM entry GROUP BY 1`, and the same for `rule`.
 
 Changes:
 
@@ -87,7 +108,7 @@ Changes:
 - In the UI, the moderation page refuses a negative page number instead of
   failing, and a rule's page answers 404 when the rule belongs to another
   language than the address names.
-- Dependency upgrades: elephantine to v0.32.0, elephant-api to v0.29.0, howdah
+- Dependency upgrades: elephantine to v0.32.0, elephant-api to v0.29.2, howdah
   to v0.5.3, pgx to v5.13.0, Connect to v1.21.1, and the rest of the module
   graph to its latest versions.
 - A replica reports ready on `/health/ready` only once it has loaded the

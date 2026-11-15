@@ -221,6 +221,8 @@ The `custom_dictionary` check is required: it passes once the `entry_updater` ha
 
 **Run the migrations.** `go run ./cmd/setup db migrate` from elephant-platform, before the deploy.
 
+**Count the moderation statuses before a migration that rewrites them.** `SELECT status, count(*) FROM entry GROUP BY 1`, and the same for `rule`. `schema/008_entry_status.sql` maps everything that is not `pending` to `accepted` and its rollback cannot put the old values back, so the count is the only record of what was there.
+
 ## Security
 
 **Inbound.** Every RPC requires a valid token; there is no anonymous surface. `spell_write` gates every mutation of a dictionary entry or rule. Reads and spellchecks need only a valid token.

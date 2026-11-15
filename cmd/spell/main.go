@@ -13,6 +13,7 @@ import (
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/joho/godotenv"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/ttab/elephant-api/repository"
 	spell "github.com/ttab/elephant-spell"
 	"github.com/ttab/elephant-spell/docs"
 	"github.com/ttab/elephant-spell/hunspell"
@@ -32,12 +33,15 @@ import (
 // Spellchecking never touches the database — Text and Suggestions answer from
 // the in-memory checkers — so the pool only carries the dictionary and rule
 // management RPCs and the background work. The background work is the entry
-// updater draining the eventlog (one query at a time), the eventlog pruner and
-// its job lock, and, when no bouncer is configured, the subscriber's ping. That
-// is at most four connections. The management writes are editor-driven and
-// serialise on the eventlog's exclusive lock, so extra concurrent writers queue
-// on the lock while each holding a connection; eight leaves room for a handful
-// of them on top of the background work. Trim it once
+// updater draining the local eventlog (one query at a time), the eventlog
+// pruner and its job lock, the entity sync and its job lock on the replica
+// that holds it, and, when no bouncer is configured, the subscriber's ping.
+// That is at most six connections, though the job locks only hold one for a
+// ping every ten seconds. The management writes are editor-driven and
+// serialise on the local eventlog's exclusive lock, which the entity sync also
+// takes once per batch, so extra concurrent writers queue on the lock while
+// each holding a connection; eight leaves room for a few of them on top of
+// the background work. Trim or grow it once
 // pgxpool_empty_acquire_wait_seconds_total says what it actually needs.
 const DefaultDBMaxConns = 8
 
@@ -239,11 +243,8 @@ func runSpell(ctx context.Context, c *cli.Command) error {
 			"reason", "--ui-oidc-provider (UI_OIDC_PROVIDER) is unset")
 	}
 
-	// Nothing runs the entity sync yet: the configuration is validated
-	// and reported so that a deployment can be put in its final shape
-	// ahead of the follower.
 	if entitySync.Enabled {
-		logger.InfoContext(ctx, "the entity sync is configured",
+		logger.InfoContext(ctx, "the entity sync is on",
 			"repository_endpoint", entitySync.RepositoryEndpoint)
 	} else {
 		logger.InfoContext(ctx, "the entity sync is off",
@@ -294,11 +295,12 @@ func runSpell(ctx context.Context, c *cli.Command) error {
 		"max_conns", dbMaxConns,
 		"separate_pubsub_pool", pools.PubSub != pools.Main)
 
-	// No scopes yet, so no token source: CLIENT_ID and CLIENT_SECRET are
-	// the service account, and nothing calls the repository with it until
-	// the entity sync lands.
+	// CLIENT_ID and CLIENT_SECRET are the service account. Its token is
+	// only requested, with the entity sync's scopes, when the sync is on;
+	// the token source is lazy, so an unreachable token endpoint fails the
+	// sync rather than the startup.
 	auth, err := elephantine.AuthenticationConfigFromCLI(
-		ctx, c, nil)
+		ctx, c, entitySync.Scopes())
 	if err != nil {
 		return fmt.Errorf("set up authentication: %w", err)
 	}
@@ -321,6 +323,16 @@ func runSpell(ctx context.Context, c *cli.Command) error {
 		HunspellHandles: hunspellHandles,
 		MaxExpansions:   maxExpansions,
 		InsecureCookies: c.Bool("insecure-cookies"),
+	}
+
+	if entitySync.Enabled {
+		docs, err := repositoryClient(
+			auth.TokenSource, entitySync.RepositoryEndpoint)
+		if err != nil {
+			return err
+		}
+
+		params.Documents = docs
 	}
 
 	if ui.Enabled {
@@ -346,6 +358,37 @@ func runSpell(ctx context.Context, c *cli.Command) error {
 	}
 
 	return nil
+}
+
+// repositoryTimeout bounds one call to the repository. The longest the
+// entity sync makes is a repository eventlog poll that waits ten seconds for
+// new events.
+const repositoryTimeout = 30 * time.Second
+
+// clientRepository names the repository client in the client_* metrics.
+const clientRepository = "repository"
+
+// repositoryClient builds the entity sync's repository client, which
+// authenticates as the service account and is instrumented as
+// clientRepository.
+func repositoryClient(
+	ts oauth2.TokenSource, endpoint string,
+) (repository.Documents, error) {
+	instrumentation, err := elephantine.NewHTTPClientInstrumentation(
+		prometheus.DefaultRegisterer)
+	if err != nil {
+		return nil, fmt.Errorf("set up HTTP client metrics: %w", err)
+	}
+
+	client := oauth2.NewClient(context.Background(), ts)
+	client.Timeout = repositoryTimeout
+
+	err = instrumentation.Client(clientRepository, client)
+	if err != nil {
+		return nil, fmt.Errorf("instrument the repository client: %w", err)
+	}
+
+	return repository.NewDocumentsProtobufClient(endpoint, client), nil
 }
 
 func mustSubFS(f fs.FS, directory string) fs.FS {

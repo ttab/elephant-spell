@@ -14,8 +14,9 @@ otherwise have been flagged, under `custom_only` too. So "Stockholm" now gets
 an entry, and an unknown name that used to arrive as `LEVEL_ERROR` per word
 arrives as one `LEVEL_ENTITY` entry. A client must handle the new level and
 must not render it as an error; there is no flag that restores the old
-behaviour. It takes effect once entities are mirrored into the `entity`
-table. See [entity recognition](docs/architecture.md#entity-recognition).
+behaviour. It takes effect for each entity as the entity sync mirrors it,
+which is when it is next published in the repository. See
+[entity recognition](docs/architecture.md#entity-recognition).
 
 **Behaviour change (scope prefix and key-bound tokens):** `JWT_SCOPE_PREFIX`
 (`--jwt-scope-prefix`) is now stripped from the start of each scope only, where
@@ -70,8 +71,10 @@ repository; the web UI's browser client moves to `UI_CLIENT_ID`,
 (were `CLIENT_ID`, `CLIENT_SECRET`, `OIDC_PROVIDER`, `OIDC_ISSUER`,
 `CALLBACK_URL`), and the Vault secret `elephant/spell` changes meaning with it.
 The UI is now optional: with `UI_OIDC_PROVIDER` unset it is not served and no
-`COOKIE_KEY_*` is needed. `REPOSITORY_ENDPOINT` and `NO_ENTITY_SYNC` are new
-and only validated for now. Deploy in this order: (1) in
+`COOKIE_KEY_*` is needed. `REPOSITORY_ENDPOINT` is new and turns the entity
+sync on, and `NO_ENTITY_SYNC` keeps it off; the service account then needs the
+`eventlog_read` and `doc_read` scopes and membership of `redaktionen`, and the
+deployment needs egress to the repository. Deploy in this order: (1) in
 keycloak-configuration, rename the `spell` client to `spell-ui` and add the
 `spell` service account, and write both secrets to Vault (`elephant/spell-ui`
 for the UI client, `elephant/spell` for the service account); (2) move the
@@ -90,6 +93,18 @@ for the old behaviour. See
 [the hunspell handle pool](docs/architecture.md#the-hunspell-handle-pool) and
 [hunspell handle pools](docs/observability.md#hunspell-handle-pools) for the
 new `spell_hunspell_*` metrics.
+
+**Behaviour change (entity sync):** with `REPOSITORY_ENDPOINT` set, one
+replica at a time, under the new `entity-sync` job lock, follows the
+repository eventlog and mirrors every published person, place and
+organisation into the `entity` table. It starts at the repository eventlog's
+tail, so entities published before its first run arrive only when they are
+next published. A failing sync backs off and retries while the replica keeps
+serving, and ends the process after half an hour of failures. Alert on
+`spell_entity_sync_events_total{outcome="denied"}`: a service account the
+repository refuses makes the sync run cleanly and mirror nothing. See
+[the entity sync](docs/architecture.md#the-entity-sync) and
+[entity sync](docs/observability.md#entity-sync).
 
 **Migrations:**
 
@@ -152,11 +167,17 @@ Changes:
   failing, and a rule's page answers 404 when the rule belongs to another
   language than the address names.
 - Dependency upgrades: elephantine to v0.32.0, elephant-api to v0.29.2, howdah
-  to v0.5.3, pgx to v5.13.0, Connect to v1.21.1, and the rest of the module
-  graph to its latest versions.
+  to v0.5.3, pgx to v5.13.0, Connect to v1.21.1, koonkie v0.2.0 added for the
+  entity sync, and the rest of the module graph to its latest versions.
+- New metrics for the entity sync: `spell_entity_sync_events_total{type,event,outcome}`,
+  `spell_entity_sync_event_timestamp_seconds`,
+  `spell_entity_sync_poll_timestamp_seconds`, koonkie's
+  `eventlog_follower_position{follower="entity_sync"}` and the repository
+  client's `client_*{client="repository"}`. See
+  [entity sync](docs/observability.md#entity-sync).
 - New gauges `spell_entities_loaded{language}` and
   `spell_entity_names_too_long{language}` report the entities a replica has
-  loaded and their names too long to match. Nothing loads entities yet. See
+  loaded and their names too long to match. See
   [entities](docs/observability.md#entities).
 - A replica reports ready on `/health/ready` only once it has loaded the
   custom dictionary, rules and entities, through the new `custom_dictionary`

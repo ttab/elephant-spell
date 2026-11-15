@@ -238,3 +238,27 @@ FROM entity
 WHERE usable AND language = @language AND uuid > @after_uuid
 ORDER BY uuid
 LIMIT sqlc.arg('limit')::bigint;
+
+-- SetEntityUnusable marks an entity unpublished and returns its language, or
+-- no row when the entity has none. The row is kept: a later publish upserts
+-- it again.
+-- name: SetEntityUnusable :one
+UPDATE entity SET usable = false, updated = @updated
+WHERE uuid = @uuid
+RETURNING language;
+
+-- RemoveEntity deletes an entity and returns its language, or no row when the
+-- entity has none.
+-- name: RemoveEntity :one
+DELETE FROM entity WHERE uuid = @uuid
+RETURNING language;
+
+-- name: GetSyncState :one
+SELECT data FROM sync_state WHERE name = @name;
+
+-- name: SetSyncState :exec
+INSERT INTO sync_state(name, data, updated)
+VALUES (@name, @data, now())
+ON CONFLICT (name) DO UPDATE SET
+   data = excluded.data,
+   updated = excluded.updated;

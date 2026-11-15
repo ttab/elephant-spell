@@ -1,6 +1,6 @@
 # Architecture
 
-How elephant-spell is built: the process model, how a custom dictionary change reaches the tries that answer a spellcheck, each subsystem, and the RPC surface. Start here to understand the system before changing it.
+How elephant-spell is built: the process model, how a custom dictionary change or a repository entity reaches the tries that answer a spellcheck, each subsystem, and the RPC surface. Start here to understand the system before changing it.
 
 | Document | What it settles |
 |---|---|
@@ -15,7 +15,7 @@ This document does not cover operating the service — no runbooks, no failure s
 
 ## Process model
 
-`cmd/spell run` builds one `internal.Application` and hands it to `Application.Run`, which starts four tasks under an `elephantine.ErrGroup`. **All four are registered with `grp.Required`, so the exit of any one of them brings the process down.** There is no degraded mode in which the service serves spellchecks but has stopped following the dictionary.
+`cmd/spell run` builds one `internal.Application` and hands it to `Application.Run`, which starts five tasks under an `elephantine.ErrGroup`. **All five are registered with `grp.Required`, so the exit of any one of them brings the process down.** There is no degraded mode in which the service serves spellchecks but has stopped following the dictionary. `entity_sync` is the one task that can fail without exiting: it is supervised, and a failure backs off and retries while everything else serves (see [The entity sync](#the-entity-sync)). Without a repository client it returns `elephantine.ErrTaskDisabled`, which leaves the group as if it had never been registered.
 
 | Task | What it does | Shutdown signal |
 |---|---|---|
@@ -23,6 +23,7 @@ This document does not cover operating the service — no runbooks, no failure s
 | `subscriber` | Owns the single `LISTEN` connection and its ping-based health check. | `CancelOnStop` |
 | `entry_updater` | Preloads the dictionary and the entities, then follows the local eventlog. | `CancelOnStop` |
 | `eventlog_pruner` | Deletes events past the retention window, under a job lock. | `CancelOnStop` |
+| `entity_sync` | Follows the repository eventlog under the `entity-sync` job lock and mirrors entities into the `entity` table. Off unless `REPOSITORY_ENDPOINT` is set. | `CancelOnStop` |
 
 The two shutdown signals are not interchangeable. `server` stops on *quit*, which is the later of the two phases: it keeps serving while the background workers are already winding down, so a request in flight still finds a working spellchecker.
 
@@ -45,7 +46,7 @@ Language codes are derived from the filenames — `sv_SE.dic` becomes `sv-se` �
 
 **`LISTEN` cannot go through PgBouncer in transaction pooling mode** — the connection that registered the listener is returned to the pool and the notifications go nowhere — which is the whole reason the split exists. A deployment that points `CONN_STRING` at a bouncer has a service that starts cleanly, serves reads, and silently never sees a dictionary change until the fallback poll picks it up a minute later.
 
-**Both pools are sized explicitly**, because pgx's own default of `max(4, runtime.NumCPU())` reads the cpuset rather than the cgroup CPU quota — on Kubernetes that is the node's vCPU count, which makes the pool size a property of where the pod landed. `DB_MAX_CONNS` sizes the pool queries run on and defaults to `DefaultDBMaxConns`, 8. Spellchecking never touches the database, so that pool carries only the dictionary and rule management RPCs — whose writes serialise on the eventlog lock anyway — the entry updater, the pruner and its job lock, and the subscriber's ping when there is no bouncer. The comment on the constant has the arithmetic. With a bouncer the direct pool is `ListenPoolMaxConns`, 2: the `LISTEN` session, which the subscriber hijacks out of the pool, and the ping.
+**Both pools are sized explicitly**, because pgx's own default of `max(4, runtime.NumCPU())` reads the cpuset rather than the cgroup CPU quota — on Kubernetes that is the node's vCPU count, which makes the pool size a property of where the pod landed. `DB_MAX_CONNS` sizes the pool queries run on and defaults to `DefaultDBMaxConns`, 8. Spellchecking never touches the database, so that pool carries only the dictionary and rule management RPCs — whose writes serialise on the local eventlog's lock anyway — the entry updater, the pruner and its job lock, the entity sync and its job lock on the replica that holds it, and the subscriber's ping when there is no bouncer. The comment on the constant has the arithmetic. With a bouncer the direct pool is `ListenPoolMaxConns`, 2: the `LISTEN` session, which the subscriber hijacks out of the pool, and the ping.
 
 Both are registered with `pg.NewPoolStatCollector`, the query pool as `pool="main"` and the direct pool as `pool="pubsub"` only when it is a separate pool; see [observability.md](observability.md#connection-pools).
 
@@ -75,7 +76,7 @@ Every mutating RPC — `SetEntry`, `DeleteEntry`, `RenameEntry`, `SetEntryStatus
 
 The lock serialises dictionary writes across the whole fleet. That is affordable here because dictionary edits are a human at a keyboard in the admin UI, not a machine-rate write path; it would not be if entries were ever bulk-loaded through the RPC rather than through the importer.
 
-**Entity events are always written in batches**, by `recordEntityChanges`, never through `recordChange`. An entity sync is a machine writing hundreds of rows at a time, so the batch writer takes the lock once per transaction, inserts every event in one statement, and publishes one notification for the batch. Nothing writes entity rows yet; the entity sync that will is still to come.
+**Entity events are always written in batches**, by `recordEntityChanges`, never through `recordChange`. An entity sync is a machine writing hundreds of rows at a time, so the batch writer takes the lock once per transaction, inserts every event in one statement, and publishes one notification for the batch. The entity sync is its writer; see [The entity sync](#the-entity-sync).
 
 The published id is **only a wake-up**. The consumer ignores the payload and reads everything past its own cursor, so a lost or coalesced notification costs latency and never correctness.
 
@@ -114,7 +115,7 @@ The preload pages by key — entries after the last `(language, entry)` read, ru
 
 `applyEvent` never trusts the event's contents beyond its key. For a delete it removes the item; for an upsert it **re-reads the current row and applies that**, and if the row has since been deleted it removes the item instead. So applying events out of order, or applying the same event twice, converges on the current database state rather than on the state at the time the event was written.
 
-This is what makes the preload/replay overlap safe, and it is why the eventlog can carry only `(language, entry, deleted, kind)` and no payload.
+This is what makes the preload/replay overlap safe, and it is why the local eventlog can carry only `(language, entry, deleted, kind)` and no payload.
 
 An entry or rule event for a language this replica has no dictionary for is dropped silently. An entity event is not: it goes to [the entity index](#the-entity-index), whatever its language. A rule event goes to the language in the rule's row, not the one recorded on the event, and the rule is taken out of every other language's spellchecker; `SetRule` refuses an update whose language differs from the stored one, so the two only disagree in an event written by an older version.
 
@@ -123,6 +124,51 @@ An entry or rule event for a language this replica has no dictionary for is drop
 An entity event has `kind = 'entity'` and carries the entity uuid in the `entry` column, the way a rule event carries its id. It is applied like the other kinds: a delete removes the entity, and an upsert re-reads the row and loads it, or removes the entity when the row is gone or no longer usable. An event whose key is neither a uuid nor `*` is logged and skipped.
 
 **The reserved key `*` reloads a language.** The replica reads every usable entity of the event's language from the `entity` table, builds a new trie from them and the other languages' entities, and swaps it in. A bulk load writes its rows with no event per row and ends with one reload event per language, so it does not put tens of thousands of events into a log that is pruned after an hour.
+
+### The entity sync
+
+**The one data flow that starts outside this service.** One replica, holding the `entity-sync` job lock, follows the repository eventlog and writes what it learns into the `entity` table; from there the local eventlog carries each change to every replica's entity index exactly as a dictionary edit reaches its tries. Nothing in the request path calls the repository, so a repository outage costs entity freshness and never a check.
+
+```
+  ┌─ one replica, under the entity-sync job lock ─────────────────┐
+  │  repository eventlog ── koonkie.LogFollower                   │
+  │        │  per batch: fetch the published versions first      │
+  │        ▼                                                      │
+  │  BEGIN                                                        │
+  │    upsert / unpublish / delete entity rows                    │
+  │    recordEntityChanges   one lock, one INSERT, one NOTIFY     │
+  │    sync_state 'entity-eventlog' := follower position          │
+  │  COMMIT                                                       │
+  └───────────────────────────────┬───────────────────────────────┘
+                                  ▼
+            local eventlog (kind='entity') → every replica's
+            entry_updater → applyEntityEvent → entity index
+```
+
+`koonkie.NewLogFollower` reads the compacted log until it has caught up and then polls the tail, waiting ten seconds for new events. **It acts only on the three entity types, and only on publishes and deletes**:
+
+| Repository event | What the sync does |
+|---|---|
+| `status` `usable`, version 1 or later | Fetches exactly that version and upserts the row with `usable` true. |
+| `status` `usable`, version -1 | Sets `usable` false on the row, if there is one. |
+| `delete_document` | Deletes the row. |
+| anything else, `document` included | Nothing. |
+
+**The sync mirrors what is published, so a `document` event is ignored.** A saved version is not something spell shows until the desk publishes it, and the publish is the `usable` status event, which names the version it points at. This is a deliberate departure from eidos2, which fetches the current version on a `document` event. An upsert also covers an entity with no row yet, so an entity first appears when it is first published.
+
+A fetch refused with `permission_denied` is logged and skipped, and `not_found` is taken as a delete. Any other fetch error fails the batch. Every changed row gets one local eventlog event and nothing else does, so an unpublish or delete of an entity that has no row writes nothing.
+
+**A batch is fetched first and written in one transaction.** The rows, their local eventlog events and the new position commit together, so no repository call is made while the transaction is open, and a failed batch leaves the stored position where it was: the next run redoes the batch, which is safe because every write replaces a whole row. The position is persisted, unlike a replica's [cursor](#the-read-path-entry_updater), because the sync cannot reload the repository on every restart.
+
+The field extraction is `entityFromDocument`, and it is the one place a document becomes an entity: names from the title and the `core/alias` titles, trimmed and deduplicated in their own casing; the description from a person's `core/person` meta block `data.title`, then the short `core/definition`, then the long one, and for a place or organisation from the two definitions alone; and the language lowercased. A document with no title is logged and skipped.
+
+**A first run starts at the repository eventlog's tail.** With no stored position the sync records the newest event id and follows from there, so the history before it is not replayed and an entity reaches the table only when it is next published. There is no initial sync yet; see [Pending work](#pending-work).
+
+#### Supervision
+
+The job runs under `joblock.Run`, so a failing run is restarted with backoff and the lock is released while it waits, letting another replica take the sync over. A run counts as healthy after a minute (`entitySyncHealthyRuntime`), and a sync that keeps failing for half an hour (`entitySyncGiveUpAfter`) returns its error and ends the process. That is longer than eidos2's seven minutes because a repository outage fails every replica in turn: a budget shorter than the ten minutes Kubernetes needs to reset a container's restart backoff would put the whole fleet into `CrashLoopBackOff` over an outage that only costs freshness, while half an hour still escalates a sync that can never succeed. elephantine v0.32 replaced the failure count (`MaxConsecutiveFailures`) with this budget.
+
+The service account's token is fetched lazily on the first repository call, with the scopes `eventlog_read` and `doc_read` and nothing else, and only when the sync is on. So neither an unreachable repository nor an unreachable token endpoint keeps a replica from starting and reporting ready; the sync fails and backs off instead.
 
 ### Recovery: when `LISTEN` is quietly dead
 
@@ -137,7 +183,7 @@ The second is the interesting one, because it catches the case the ping cannot: 
 
 Runs under the `eventlog-prune` job lock so exactly one replica prunes, ticks every 15 minutes, and deletes events older than **one hour**.
 
-An hour is short for an eventlog, and deliberately so. **Nothing recovers from the eventlog across a restart** — a replica that comes back reloads full state from the `entry` and `rule` tables and resumes from the latest id. The window therefore only has to exceed consumer lag on a *running* replica: the one-minute fallback poll plus listener reconnect and bounce recovery. It is not a retention policy in the elephant-repository sense and nothing downstream may treat it as one.
+An hour is short for an eventlog, and deliberately so. **Nothing recovers from the local eventlog across a restart** — a replica that comes back reloads full state from the `entry`, `rule` and `entity` tables and resumes from the latest id. The window therefore only has to exceed consumer lag on a *running* replica: the one-minute fallback poll plus listener reconnect and bounce recovery. It is not a retention policy in the elephant-repository sense and nothing downstream may treat it as one.
 
 A failed prune is logged and not fatal; the lock is kept and the next tick retries.
 
@@ -188,9 +234,9 @@ A word that mixes letters and digits (`2o24`) is not a number and is still check
 
 A sliding window of up to five words (`MaxPhraseWords`) runs over the text via `EachPhrase`, and each window is looked up in the tries. Letter tokens, number tokens and tokens that mix the two count as words, so an entry can start or end on a number ("Formel 1", "covid-19", "G-7"); only letter tokens go on to hunspell, so a number is never reported as misspelled.
 
-`SetEntry` and `RenameEntry` refuse an entry text, an expanded common mistake, or either side of a form with more words than the window holds, with `InvalidArgument` naming the field, since such a phrase could never match. Words are counted by `PhraseWordCount`, the same way the window counts them. A stored row that is over the limit, written before the check existed, is skipped with a warning when it is loaded, by the preload and by the eventlog alike, rather than failing the load.
+`SetEntry` and `RenameEntry` refuse an entry text, an expanded common mistake, or either side of a form with more words than the window holds, with `InvalidArgument` naming the field, since such a phrase could never match. Words are counted by `PhraseWordCount`, the same way the window counts them. A stored row that is over the limit, written before the check existed, is skipped with a warning when it is loaded, by the preload and by the local eventlog alike, rather than failing the load.
 
-An entry's common mistakes may expand to at most `MAX_EXPANSIONS` strings in total (`DefaultMaxExpansions`, 200), all of its `{A|B}` patterns together, because every expansion is a trie key held by every replica: a hundred bytes of `{a|b}` groups would otherwise expand to 2^20 strings. `Expand` multiplies the option counts before generating anything and returns an `*ExpansionLimitError` when the product is over its limit, so a pathological pattern costs nothing to refuse. `SetEntry` refuses an entry over the limit with `InvalidArgument` on `entry.common_mistakes`, naming the count and the limit; the entry form's preview and expansion list count without expanding and mark the line that takes the entry over the limit as an error. A stored row over the limit (written before the check, or under a higher limit) is skipped with the same "skip entry that cannot be matched" warning at load and from the eventlog. `AddPhrase` also stops at the limit, and logs each common mistake it skips, whether for the limit or because it fails to parse. The leading-case variants a case-sensitive entry gets as implicit common mistakes do not count towards the limit, since the editor cannot see them, but there are at most 63 of each phrase (only phrases with up to six capitalised words get them), so an entry has at most 64 × (limit + 1) mistake keys.
+An entry's common mistakes may expand to at most `MAX_EXPANSIONS` strings in total (`DefaultMaxExpansions`, 200), all of its `{A|B}` patterns together, because every expansion is a trie key held by every replica: a hundred bytes of `{a|b}` groups would otherwise expand to 2^20 strings. `Expand` multiplies the option counts before generating anything and returns an `*ExpansionLimitError` when the product is over its limit, so a pathological pattern costs nothing to refuse. `SetEntry` refuses an entry over the limit with `InvalidArgument` on `entry.common_mistakes`, naming the count and the limit; the entry form's preview and expansion list count without expanding and mark the line that takes the entry over the limit as an error. A stored row over the limit (written before the check, or under a higher limit) is skipped with the same "skip entry that cannot be matched" warning at load and from the local eventlog. `AddPhrase` also stops at the limit, and logs each common mistake it skips, whether for the limit or because it fails to parse. The leading-case variants a case-sensitive entry gets as implicit common mistakes do not count towards the limit, since the editor cannot see them, but there are at most 63 of each phrase (only phrases with up to six capitalised words get them), so an entry has at most 64 × (limit + 1) mistake keys.
 
 The word segmenter buffers its whole input and returns nothing but an error for anything over 64 KiB, so `segmentTokens` feeds it the text in pieces of at most 32 KiB, cut after ASCII whitespace where the next character always starts a new token, and offsets every token back into the whole text. Both the trie pass and the hunspell pass read the text through it. The window carries over from one piece to the next, so a phrase that straddles a cut still matches. A run of more than 32 KiB with no place to cut is passed on as a single non-word token: it is not checked, and the text around it is. A segmenter error fails the check rather than producing an empty result. Longer matches win: `resolveLongest` sorts candidates by length and suppresses any that overlap a longer one it has kept, so "Mexico City" is not also reported as a match on "Mexico". It tracks the area the longer matches cover rather than comparing every pair, and the spans are converted to rune offsets in one pass over the text, so a check stays close to linear in the number of matches.
 
@@ -301,8 +347,8 @@ An unauthenticated or unparseable token is answered `unauthenticated` (401). `pe
 | `rule` | Pattern rules, keyed by a sequential id, with `language` indexed. `level` and `status` share the entry table's enums. |
 | `eventlog` | The local eventlog. `(language, entry, deleted, kind)`; no payload. `kind` routes an event to the word store, the rule store or the entity index — rules used to live on the entry row, and [ADR-0003](adr/0003-rules-live-in-their-own-table.md) says what that cost. |
 | `entity` | Entities mirrored from the repository, keyed by uuid, with `language` indexed. `names` is an array holding the title and the alias titles. Only `usable` rows are loaded; an unpublished entity keeps its row with `usable` false. |
-| `sync_state` | Named jsonb state for background followers, such as a repository eventlog position or a resumable sync cursor. Nothing uses it yet. |
-| `job_lock` | The `eventlog-prune` lock, and any future one. |
+| `sync_state` | Named jsonb state for background followers. `entity-eventlog` holds the entity sync's repository eventlog position, `{"position": N, "caught_up": bool}`. |
+| `job_lock` | The `eventlog-prune` and `entity-sync` locks. |
 | `schema_version` | tern's migration state. |
 
 Queries are compiled by sqlc from `postgres/queries.sql`. `postgres/entry.go` is the hand-written exception, holding the `data` column's Go types.
@@ -311,6 +357,8 @@ Queries are compiled by sqlc from `postgres/queries.sql`. `postgres/entry.go` is
 
 ## Pending work
 
-**Few metrics of its own.** The service's own collectors are the hunspell handle pools (`spell_hunspell_*`), the ignored accepted phrases and the entity index (`spell_entities_loaded`, `spell_entity_names_too_long`), beside the pool statistics `main` wires up: everything else on `/metrics` comes from elephantine, the job lock, the FanOut recovery tracker and the Go runtime. There is no counter of spellchecks by language, no gauge of entries or rules loaded per replica, and no measure of eventlog lag — so "is this replica's dictionary current?" is not answerable from monitoring, only from the logs. See [observability.md](observability.md#what-is-missing).
+**Few metrics of its own.** The service's own collectors are the hunspell handle pools (`spell_hunspell_*`), the ignored accepted phrases and the entity index (`spell_entities_loaded`, `spell_entity_names_too_long`), the entity sync (`spell_entity_sync_*`), beside the pool statistics and the repository client instrumentation `main` wires up: everything else on `/metrics` comes from elephantine, koonkie's follower position, the job lock, the FanOut recovery tracker and the Go runtime. There is no counter of spellchecks by language, no gauge of entries or rules loaded per replica, and no measure of local eventlog lag — so "is this replica's dictionary current?" is not answerable from monitoring, only from the logs. See [observability.md](observability.md#what-is-missing).
+
+**No initial entity sync.** The follower mirrors entities as they are published from the moment it first runs, and nothing loads the ones published before that. The pass over the repository's document listing belongs at the top of `runEntitySync`, before the follower starts, and it can keep the stored position: a first run has already pinned it to the tail it started from.
 
 **Readiness covers startup only.** The `custom_dictionary` check keeps a replica out of service until its first preload and drain are done, but once set it stays set: a replica whose `entry_updater` later fails to drain keeps taking traffic with a stale dictionary.

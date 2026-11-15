@@ -139,6 +139,17 @@ func (q *Queries) GetRule(ctx context.Context, id int64) (Rule, error) {
 	return i, err
 }
 
+const getSyncState = `-- name: GetSyncState :one
+SELECT data FROM sync_state WHERE name = $1
+`
+
+func (q *Queries) GetSyncState(ctx context.Context, name string) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getSyncState, name)
+	var data []byte
+	err := row.Scan(&data)
+	return data, err
+}
+
 const insertEvent = `-- name: InsertEvent :one
 INSERT INTO eventlog(language, entry, deleted, kind)
 VALUES ($1, $2, $3, $4)
@@ -684,6 +695,20 @@ func (q *Queries) ReadEventlog(ctx context.Context, arg ReadEventlogParams) ([]E
 	return items, nil
 }
 
+const removeEntity = `-- name: RemoveEntity :one
+DELETE FROM entity WHERE uuid = $1
+RETURNING language
+`
+
+// RemoveEntity deletes an entity and returns its language, or no row when the
+// entity has none.
+func (q *Queries) RemoveEntity(ctx context.Context, argUuid uuid.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, removeEntity, argUuid)
+	var language string
+	err := row.Scan(&language)
+	return language, err
+}
+
 const renameEntry = `-- name: RenameEntry :execrows
 UPDATE entry
 SET entry = $1, updated = $2, updated_by = $3
@@ -713,6 +738,27 @@ func (q *Queries) RenameEntry(ctx context.Context, arg RenameEntryParams) (int64
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const setEntityUnusable = `-- name: SetEntityUnusable :one
+UPDATE entity SET usable = false, updated = $1
+WHERE uuid = $2
+RETURNING language
+`
+
+type SetEntityUnusableParams struct {
+	Updated pgtype.Timestamptz
+	UUID    uuid.UUID
+}
+
+// SetEntityUnusable marks an entity unpublished and returns its language, or
+// no row when the entity has none. The row is kept: a later publish upserts
+// it again.
+func (q *Queries) SetEntityUnusable(ctx context.Context, arg SetEntityUnusableParams) (string, error) {
+	row := q.db.QueryRow(ctx, setEntityUnusable, arg.Updated, arg.UUID)
+	var language string
+	err := row.Scan(&language)
+	return language, err
 }
 
 const setEntry = `-- name: SetEntry :exec
@@ -817,6 +863,24 @@ func (q *Queries) SetRuleStatus(ctx context.Context, arg SetRuleStatusParams) (s
 	var language string
 	err := row.Scan(&language)
 	return language, err
+}
+
+const setSyncState = `-- name: SetSyncState :exec
+INSERT INTO sync_state(name, data, updated)
+VALUES ($1, $2, now())
+ON CONFLICT (name) DO UPDATE SET
+   data = excluded.data,
+   updated = excluded.updated
+`
+
+type SetSyncStateParams struct {
+	Name string
+	Data []byte
+}
+
+func (q *Queries) SetSyncState(ctx context.Context, arg SetSyncStateParams) error {
+	_, err := q.db.Exec(ctx, setSyncState, arg.Name, arg.Data)
+	return err
 }
 
 const updateRule = `-- name: UpdateRule :one

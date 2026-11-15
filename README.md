@@ -4,7 +4,7 @@ Spellcheck service combining [hunspell](https://hunspell.github.io/) with an edi
 
 The editor-managed layer has two kinds of item. **Entries** are words and phrases with their common mistakes, alternate forms and context guards; **rules** are patterns with placeholders, for the errors a word list cannot express — number ranges, spacing, context-dependent corrections. Both are moderated by the quality desk before they are marked reviewed, and both are used for spellchecking either way.
 
-Three services expose it — `Check`, `Dictionaries` and `Rules` — each served on both a [Twirp](https://github.com/twitchtv/twirp) and a [Connect](https://connectrpc.com/) mount, alongside a web UI where the dictionaries, the rules, the moderation queue and a spellcheck scratch pad live. Every replica holds the whole editor-managed layer in memory and follows a Postgres eventlog to stay current.
+Three services expose it — `Check`, `Dictionaries` and `Rules` — each served on both a [Twirp](https://github.com/twitchtv/twirp) and a [Connect](https://connectrpc.com/) mount, alongside a web UI where the dictionaries, the rules, the moderation queue and a spellcheck scratch pad live. Every replica holds the whole editor-managed layer in memory and follows a Postgres eventlog of its own, the local eventlog, to stay current. The persons, places and organisations published in the repository are mirrored into the same layer by an entity sync that follows the repository eventlog, and recognised in checked text.
 
 ## Documentation
 
@@ -30,7 +30,7 @@ go run github.com/magefile/mage docs:links
 ```
 cmd/spell/          the service binary
 cmd/spell-client/   the operator CLI
-internal/           the application: RPC handlers, spellchecker, eventlog consumer, web UI
+internal/           the application: RPC handlers, spellchecker, local eventlog consumer, entity sync, web UI
 hunspell/           the cgo binding
 dictionaries/       the embedded hunspell dictionaries, one .aff/.dic pair per language
 postgres/           sqlc-generated queries; entry.go is hand-written
@@ -111,9 +111,12 @@ All flags can also be set via environment variables.
 `--client-id` and `--client-secret` come from elephantine and are the service
 account: the client the service uses for its own background reads of the
 repository. They are required when the entity sync is on, that is when
-`REPOSITORY_ENDPOINT` is set and `NO_ENTITY_SYNC` is not. Nothing reads the
-repository yet; the configuration is validated at startup so a deployment can
-be put in its final shape ahead of the sync.
+`REPOSITORY_ENDPOINT` is set and `NO_ENTITY_SYNC` is not, and the account's
+token is then requested with the scopes `eventlog_read` and `doc_read` only.
+The account must also be in the `redaktionen` unit, or every entity read is
+refused. The sync runs on one replica at a time, under the `entity-sync` job
+lock; a replica starts and serves whether or not the repository is reachable.
+See [the entity sync](docs/architecture.md#the-entity-sync).
 
 ### Web UI configuration
 
@@ -494,7 +497,9 @@ docker run -e CONN_STRING=postgres://... -e OIDC_CONFIG=... elephant-spell
 
 ## Pending work
 
-**Few metrics of its own.** Beyond the pool statistics `main` wires up, the service's own collectors are the hunspell handle pools, the ignored accepted phrases and the entity index: everything else on `/metrics` comes from elephantine, the job lock, the FanOut recovery tracker and the Go runtime. Nothing counts spellchecks, nothing reports how many entries or rules a replica has loaded, and — the one that bites — **eventlog lag is not exported**, so "is this replica serving the current dictionary?" cannot be answered from monitoring. [`docs/observability.md`](docs/observability.md#what-is-missing) has the full list and what stands in for it meanwhile.
+**No initial entity sync.** The entity sync mirrors entities as they are published from the moment it first runs; one published before that is not mirrored until it is published again.
+
+**Few metrics of its own.** Beyond the pool statistics `main` wires up, the service's own collectors are the hunspell handle pools, the ignored accepted phrases, the entity index and the entity sync: everything else on `/metrics` comes from elephantine, the job lock, the FanOut recovery tracker and the Go runtime. Nothing counts spellchecks, nothing reports how many entries or rules a replica has loaded, and — the one that bites — **local eventlog lag is not exported**, so "is this replica serving the current dictionary?" cannot be answered from monitoring. [`docs/observability.md`](docs/observability.md#what-is-missing) has the full list and what stands in for it meanwhile.
 
 **The Twirp mount is still carrying the traffic.** Both stacks are served, but nothing has moved onto Connect yet. `rpc_protocol_responses_total{protocol="twirp"}` going to zero for a method is what says its Twirp mount can be removed, and the `client_id` label names the callers that have to move first.
 

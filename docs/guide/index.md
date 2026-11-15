@@ -33,6 +33,11 @@ one. That is why a well-known name such as Stockholm is marked even though it
 is spelled correctly, and why a name hunspell does not know is no longer
 flagged as a misspelling. Such a mark is a question, "is this?", not an error.
 
+Spell picks up a name when it is published in eidos2, usually within seconds,
+and drops it when it is unpublished or deleted. A change that has been saved
+but not published is not seen here, so an edited description shows only once
+the entity is published again.
+
 A name is only recognised with the casing it is stored in: "Sten" is the
 person, "sten" is not. The flip side is a word at the start of a sentence,
 where "Sten är tung" is recognised too, and a name typed in lower case, which

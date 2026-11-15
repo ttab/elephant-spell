@@ -17,6 +17,7 @@ require (
 	github.com/ttab/elephantine v0.32.0
 	github.com/ttab/eltest v0.5.0
 	github.com/ttab/howdah v0.5.3
+	github.com/ttab/koonkie v0.2.0
 	github.com/ttab/mage v0.16.1
 	github.com/twitchtv/twirp v8.1.3+incompatible
 	github.com/urfave/cli/v3 v3.14.0
@@ -110,6 +111,7 @@ require (
 	github.com/sirupsen/logrus v1.10.2 // indirect
 	github.com/spf13/cast v1.10.0 // indirect
 	github.com/tinylib/msgp v1.6.5 // indirect
+	github.com/ttab/newsdoc v1.1.0 // indirect
 	github.com/zeebo/xxh3 v1.1.0 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.72.0 // indirect

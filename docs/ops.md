@@ -20,9 +20,9 @@ This document does not explain how the service is built — that is [`architectu
 One process with two halves that fail independently in principle and not in practice.
 
 - **The serving half**: three Twirp services and a web UI, answering out of in-memory tries.
-- **The following half**: a `LISTEN` subscriber, an eventlog consumer and a pruner, keeping those tries in line with Postgres.
+- **The following half**: a `LISTEN` subscriber, a local eventlog consumer and a pruner, keeping those tries in line with Postgres, and on one replica the entity sync, following the repository eventlog into the `entity` table.
 
-**All four tasks are `Required`, so the death of any one takes the process down.** There is deliberately no mode in which the service keeps answering spellchecks after it has stopped following the dictionary — a replica serving a silently frozen dictionary is worse than a replica that is gone, because nothing downstream can tell.
+**All five tasks are `Required`, so the death of any one takes the process down.** There is deliberately no mode in which the service keeps answering spellchecks after it has stopped following the dictionary — a replica serving a silently frozen dictionary is worse than a replica that is gone, because nothing downstream can tell. The entity sync is the exception in degree: it retries with backoff for up to half an hour before it gives up and takes the process with it, because a repository outage should cost entity freshness, not checks.
 
 ## Components
 
@@ -30,7 +30,9 @@ One process with two halves that fail independently in principle and not in prac
 |---|---|
 | `ttab/elephant-spell` | This service. |
 | `ttab/elephant-platform` | Where it is deployed from, and where its configuration and secrets live. |
-| `ttab/elephant-api` | The `elephant.spell.*` protobuf declarations its clients are generated from. |
+| `ttab/elephant-api` | The `elephant.spell.*` protobuf declarations its clients are generated from, and the repository client the entity sync uses. |
+| `ttab/elephant-repository` | The source of the entities: the entity sync follows its eventlog and reads entity documents. |
+| `ttab/koonkie` | The repository eventlog follower. |
 | `ttab/howdah` | The web UI framework: OIDC login, session cookies, the page mux. |
 | `ttab/elephantine` | The API server, auth, job locks and the LISTEN/NOTIFY plumbing. |
 
@@ -40,23 +42,24 @@ One process with two halves that fail independently in principle and not in prac
 |---|---|
 | Role | Stateless replicas, all identical. |
 | Configuration | Environment, from elephant-platform. |
-| Runs | The HTTP surface, plus the subscriber and eventlog consumer on every replica. |
+| Runs | The HTTP surface, plus the subscriber and local eventlog consumer on every replica. |
 
-**Every replica holds the entire custom dictionary in memory and follows the eventlog independently.** Replicas scale read throughput and nothing else: they do not shard the dictionary, and adding one adds a full copy of it to the cluster's memory footprint and one more eventlog consumer to the database.
+**Every replica holds the entire custom dictionary in memory and follows the local eventlog independently.** Replicas scale read throughput and nothing else: they do not shard the dictionary, and adding one adds a full copy of it to the cluster's memory footprint and one more local eventlog consumer to the database.
 
-Exactly one replica holds the `eventlog-prune` job lock at a time. That is the only asymmetry.
+Exactly one replica holds the `eventlog-prune` job lock at a time, and exactly one the `entity-sync` lock. Those are the only asymmetries.
 
 ## Runtime dependencies
 
 | Dependency | Needed for | What happens without it |
 |---|---|---|
-| PostgreSQL (direct, `CONN_STRING`) | `LISTEN/NOTIFY`, the eventlog, all reads and writes | The service will not start. Once running, a lost connection stops dictionary updates; the serving half keeps answering from memory until the process exits. |
+| PostgreSQL (direct, `CONN_STRING`) | `LISTEN/NOTIFY`, the local eventlog, all reads and writes | The service will not start. Once running, a lost connection stops dictionary updates; the serving half keeps answering from memory until the process exits. |
 | PgBouncer (`BOUNCER_CONN_STRING`) | General queries, optionally | Nothing — queries fall back to the direct pool. It is an optimisation, not a requirement. |
 | OIDC provider | Token validation for RPCs (`OIDC_CONFIG`), and the web UI's login (`UI_OIDC_PROVIDER`) | **The service will not start.** The RPC token keys are fetched at startup, and so is the UI's provider discovery when the UI is on. |
 | `COOKIE_KEY_*` | Sealing the UI's session cookie | With the UI on, **the service will not start.** howdah has no unsealed-cookie mode. With `UI_OIDC_PROVIDER` unset no key is needed. |
+| elephant-repository (`REPOSITORY_ENDPOINT`) | The entity sync: the repository eventlog and the entity documents | Nothing at startup: replicas start and serve. The sync backs off and entities go stale; after half an hour of failing the sync's replica exits. |
 | Writable temp space | Unpacking a hunspell dictionary for each handle loaded, at startup and under load | The service will not start. Later, the language keeps the handles it has; see `spell_hunspell_handle_create_failures_total`. |
 
-**Truly required: Postgres, the OIDC provider, and somewhere to write a temp directory; with the UI on, at least one cookie key as well.** Everything else degrades rather than blocks.
+**Truly required: Postgres, the OIDC provider, and somewhere to write a temp directory; with the UI on, at least one cookie key as well.** Everything else degrades rather than blocks, the repository included: the service account's token is only fetched when the sync first calls the repository, so neither the repository nor the token endpoint is needed to start.
 
 ## Endpoints and ports
 
@@ -122,31 +125,53 @@ No database access is on this path. **A spellcheck is served entirely from memor
   DELETE FROM eventlog WHERE created < now() - 1 hour
 ```
 
+### 4. An entity published in the repository
+
+```
+  the replica holding the entity-sync lock
+        │  follows the repository eventlog (10 s long poll)
+        │  usable status on a person, place or organisation
+        ▼
+  Documents.Get(uuid, the published version)   service account
+        ▼
+  ┌──── one transaction per batch ─────────────┐
+  │ upsert / unpublish / delete entity rows    │
+  │ one LOCK, INSERT and NOTIFY on eventlog    │
+  │ sync_state 'entity-eventlog' := position   │
+  └────┬───────────────────────────────────────┘
+       ▼ COMMIT
+  every replica drains the local eventlog into its entity index
+```
+
+**Only a publish shows.** The sync reacts to the `usable` status and fetches the version it points at, so a saved but unpublished edit to a title, alias or description is not matched or shown until it is published. Somebody will ask why their edit is missing; that is why.
+
 ## Single-leader work
 
 | Lock | Does | When nobody holds it |
 |---|---|---|
-| `eventlog-prune` | Deletes events older than an hour, every 15 minutes. | The eventlog grows without bound. Nothing breaks quickly — reads are cursor-based and indexed — but the table and its bloat grow until somebody notices. |
+| `eventlog-prune` | Deletes events older than an hour, every 15 minutes. | The local eventlog grows without bound. Nothing breaks quickly — reads are cursor-based and indexed — but the table and its bloat grow until somebody notices. |
+| `entity-sync` | Follows the repository eventlog and mirrors entities into the `entity` table. Only when `REPOSITORY_ENDPOINT` is set and `NO_ENTITY_SYNC` is not. | Entities go stale: new names are flagged as misspellings, deleted ones are still offered. Checks are otherwise unaffected. |
 
 ## Where state lives
 
 | Store | Holds | Authoritative? |
 |---|---|---|
 | `entry`, `rule` tables | The custom dictionary and the pattern rules. | **Yes.** Everything else is derived. |
-| `entity` table | The entities, mirrored from the repository. | Here, yes: replicas load from it. The repository owns the entities themselves. Nothing writes it yet. |
-| `sync_state` table | Positions and cursors of background followers. | Nothing uses it yet. |
-| `eventlog` table | The change feed, one hour deep. | No. A transport, not a record. |
+| `entity` table | The entities, mirrored from the repository by the entity sync. | Here, yes: replicas load from it. The repository owns the entities themselves. |
+| `sync_state` table | `entity-eventlog`: the entity sync's position in the repository eventlog. | Yes, for the sync: it resumes from there. Deleting the row makes the next run start at the repository eventlog's tail, skipping what happened in between. |
+| `eventlog` table | The local eventlog, one hour deep. | No. A transport, not a record. |
 | In-memory tries, per replica | The working copy that answers every check, and one entity index shared by all languages. | No. Rebuilt from `entry`, `rule` and `entity` on start. |
 | Embedded hunspell dictionaries | The base language dictionaries. | Yes, and they ship in the binary — changing one is a release. |
 
-**The eventlog is not a source of truth and nothing may be recovered from it.** It is pruned to an hour precisely because a restarting replica reloads full state and resumes from the newest id; the window only has to outlast lag on a running replica. This is a different thing from elephant-repository's eventlog, which is the platform's durable record — see [`../CONTEXT.md`](../CONTEXT.md).
+**The local eventlog is not a source of truth and nothing may be recovered from it.** It is pruned to an hour precisely because a restarting replica reloads full state and resumes from the newest id; the window only has to outlast lag on a running replica. This is a different thing from elephant-repository's eventlog, which is the platform's durable record — see [`../CONTEXT.md`](../CONTEXT.md).
 
 ## Bootstrap order
 
 1. **Migrations, before the deploy.** `go run ./cmd/setup db migrate` in elephant-platform. The service never migrates itself, and a replica whose preload finds a table missing exits: `preload entities: list entities: …` is `schema/009_entity.sql` not having run.
 2. **`COOKIE_KEY_1` in the environment**, when the UI is on. Without it the process exits at startup. If this is a first deploy of a version on howdah v0.5.0 or later, provision it *before* rolling, not after the first pod fails.
 3. **Both clients must exist.** The UI's browser client (`UI_CLIENT_ID`, `spell-ui`) with `UI_CALLBACK_URL` registered as a redirect URI, and the service account (`CLIENT_ID`, `spell`); see [Security](#security). Provider discovery for the UI happens during startup, so a wrong `UI_OIDC_PROVIDER` is a startup failure rather than a login failure.
-4. **Then the replicas.** Each preloads the full dictionary and only reports ready on `/health/ready` once it has; see [A replica does not become ready](#a-replica-does-not-become-ready).
+4. **The repository endpoint, if the entity sync is to run.** `REPOSITORY_ENDPOINT` and the service account's credentials; the account needs the `eventlog_read` and `doc_read` scopes and membership of `redaktionen`. Leaving the endpoint unset, or setting `NO_ENTITY_SYNC`, keeps the sync off.
+5. **Then the replicas.** Each preloads the full dictionary and only reports ready on `/health/ready` once it has; see [A replica does not become ready](#a-replica-does-not-become-ready).
 
 Out of order, the common one is (2): a rollout where every pod crashloops on `no cookie keys configured, expected at least one COOKIE_KEY_* environment variable`.
 
@@ -183,11 +208,27 @@ Out of order, the common one is (2): a rollout where every pod crashloops on `no
 | `create database pools: create pubsub pool: …` | Only with a bouncer: `CONN_STRING` is wrong or Postgres is down. |
 | `create dictionary directory` | No writable temp space. |
 
-### The eventlog is growing without bound
+### The local eventlog is growing without bound
 
 **The signal:** `sum(pg_job_lock_held{name="eventlog-prune"})` at 0, or `pg_job_lock_restarts_total` climbing.
 
 **What to do:** a sum of 0 means no replica is holding the lock — usually because every replica is unhealthy for some other reason, so look there first. A climbing restart count means the prune itself is failing; the error is logged as `prune eventlog`.
+
+### New entities are flagged as misspellings
+
+**What it looks like:** a person, place or organisation published in the repository is still reported as an error, or a deleted one is still offered as a candidate.
+
+**The signal:** `time() - spell_entity_sync_event_timestamp_seconds` growing on the replica holding the sync while `spell_entity_sync_poll_timestamp_seconds` is fresh means the repository eventlog is quiet, not stuck; both stale, or `NaN` on every replica, means nothing is following. `pg_job_lock_restarts_total{name="entity-sync"}` climbing means the sync is failing and backing off; each failed attempt is logged as `failed to run entity_sync in job lock`, and a sync that has given up as `run the entity sync`.
+
+**What to do:** with both gauges `NaN` everywhere, check that `REPOSITORY_ENDPOINT` is set and `NO_ENTITY_SYNC` is not; the startup log says `the entity sync is off` and why. With restarts climbing, read the logged error: an unreachable repository or token endpoint resolves itself when they come back, and a document that fails the same way on every attempt holds the sync at that event until somebody looks. An entity published before the sync first ran is not mirrored at all; there is no initial sync yet.
+
+### The entity sync runs cleanly and mirrors nothing
+
+**What it looks like:** the sync is healthy by every gauge — the position advances, the lag is small — but the `entity` table stays empty, or no new entity ever arrives.
+
+**The signal:** `spell_entity_sync_events_total{outcome="denied"}` rising, with `outcome="upserted"` flat. Each denial is logged as `skip entity: the service account may not read it`.
+
+**What to do:** the service account is outside the `redaktionen` unit, or lacks `doc_read`. A sync whose events are all denied is a misconfiguration, not a quiet day, and this metric is the only thing that tells them apart, so it deserves an alert of its own; see [observability.md](observability.md#entity-sync). Fix the account in keycloak-configuration. The skipped entities are not retried: they arrive with their next publish.
 
 ### Requests that used to be refused with 403 are now refused with 401
 
@@ -213,10 +254,11 @@ The `custom_dictionary` check is required: it passes once the `entry_updater` ha
 
 1. **`pg_fanout_eventlog_poll_saved_streak`** — the only signal that a replica's dictionary is going stale, and the failure most likely to be reported as "spellcheck is wrong" rather than as an outage.
 2. **`rpc_responses_total{code="internal"}`** — the service failing on the request path. Everything else here is about freshness; this is about working at all.
-3. **`sum(pg_job_lock_held{name="eventlog-prune"})`** — should be exactly 1. Zero is slow-burning and nothing else will tell you.
-4. **`task_restarts_total`** and pod restarts together — every task is `Required`, so a divergence between the two is a crash that was not a clean task exit.
-5. **`spell_hunspell_handle_waits_total`** — checks queueing for hunspell. See [Spellchecks are slow under load](#spellchecks-are-slow-under-load).
-6. **`go_memstats_heap_inuse_bytes`** — a proxy for dictionary size, watched for step changes rather than levels, because nothing exports the dictionary size directly.
+3. **`sum(pg_job_lock_held{name="eventlog-prune"})`** — should be exactly 1. Zero is slow-burning and nothing else will tell you. With the entity sync on, the same holds for `name="entity-sync"`.
+4. **`spell_entity_sync_events_total{outcome="denied"}`** — any rate is the service account being refused, and the sync mirroring nothing while looking healthy.
+5. **`task_restarts_total`** and pod restarts together — every task is `Required`, so a divergence between the two is a crash that was not a clean task exit.
+6. **`spell_hunspell_handle_waits_total`** — checks queueing for hunspell. See [Spellchecks are slow under load](#spellchecks-are-slow-under-load).
+7. **`go_memstats_heap_inuse_bytes`** — a proxy for dictionary size, watched for step changes rather than levels, because nothing exports the dictionary size directly.
 
 ## Common operations
 
@@ -234,15 +276,21 @@ The `custom_dictionary` check is required: it passes once the `entry_updater` ha
 
 **Inbound.** Every RPC requires a valid token; there is no anonymous surface. `spell_write` gates every mutation of a dictionary entry or rule. Reads and spellchecks need only a valid token.
 
-**Two clients, and they are not interchangeable.** The service account, `CLIENT_ID`/`CLIENT_SECRET` (`spell` in the realm; keycloak-configuration keeps its secret at `elephant/spell`), is for reads the service makes on its own behalf; nothing makes one yet, and the entity sync will use it to read the repository eventlog and the entity documents. Its scope list, `eventlog_read` and `doc_read`, is what bounds it: it never gets `doc_write`, since spell writes nothing back. It is in the `redaktionen` unit because the repository evaluates document ACLs against unit membership; without it every entity read is refused.
+**Two clients, and they are not interchangeable.** The service account, `CLIENT_ID`/`CLIENT_SECRET` (`spell` in the realm; keycloak-configuration keeps its secret at `elephant/spell`), is for reads the service makes on its own behalf: the entity sync uses it to follow the repository eventlog and fetch entity documents, and its token is requested only when the sync is on. Its scope list, `eventlog_read` and `doc_read`, is what bounds it: it never gets `doc_write`, since spell writes nothing back. It is in the `redaktionen` unit because the repository evaluates document ACLs against unit membership; without it every entity read is refused.
 
-The web UI's browser client, `UI_CLIENT_ID`/`UI_CLIENT_SECRET` (`spell-ui`, secret at `elephant/spell-ui`), is used only for the login's authorization code flow, with `openid`, `profile`, `email` and `spell_write`. Before v1.8.0 `CLIENT_ID` held the browser client, and a deployment that still sets it that way gives the future sync the wrong account.
+The web UI's browser client, `UI_CLIENT_ID`/`UI_CLIENT_SECRET` (`spell-ui`, secret at `elephant/spell-ui`), is used only for the login's authorization code flow, with `openid`, `profile`, `email` and `spell_write`. Before v1.8.0 `CLIENT_ID` held the browser client, and a deployment that still sets it that way gives the entity sync the wrong account.
 
 **The web UI** is optional: it is served only when `UI_OIDC_PROVIDER` is set, and a warning at startup names `OIDC_PROVIDER`, `OIDC_ISSUER` or `CALLBACK_URL` if they are still set from before the rename. It authenticates through OIDC and calls the service's own RPC implementations in-process, bridging the browser session into the `AuthInfo` the handlers check. The scope check is the same one the RPCs use, so the UI cannot write something an RPC caller could not.
 
 **Cross-site writes to UI routes are refused** and UI pages cannot be framed; both come from howdah's `PageMux` and neither is configurable. A route that must accept a cross-origin post belongs on the bare mux instead.
 
-**Outbound.** The service makes no upstream calls on behalf of a caller. The only outbound traffic is to the OIDC provider, for discovery at startup and for the token exchange during a login — both on its own behalf, neither influenced by a caller. `REPOSITORY_ENDPOINT` is validated but not called yet.
+**Outbound.** The service makes no upstream calls on behalf of a caller. Its outbound traffic is to the OIDC provider, for discovery at startup, the token exchange during a login and the service account's token; and to the repository, from the entity sync. All of it is on the service's own behalf and none of it is influenced by a caller.
+
+### Reading the repository with the service's own credentials
+
+**The entity sync reads the repository with the service account, and that is the sanctioned case.** It is background work the service does for itself, following a log, and nothing a caller sends influences what it reads; the rule that work done for a caller uses the caller's credentials is not engaged. Each call site carries a comment saying so, so that a review sweeping for privilege escalation can tell it from an oversight.
+
+The second-order exposure has been looked at and accepted: entity titles, aliases, descriptions, uuids and types become readable by any caller allowed to call `Check`. They come from published (`usable`) entity documents, and the descriptions are editorial prose written to be shown to people. Until v1.8.0 the service exposed nothing it did not own, so the next upstream added should start from this decision rather than re-derive it.
 
 **Secrets:** `CLIENT_SECRET` (the service account), `UI_CLIENT_SECRET` (the UI's browser client), `COOKIE_KEY_*`, and the database connection strings. All come from the environment, via elephant-platform.
 
@@ -250,5 +298,6 @@ The web UI's browser client, `UI_CLIENT_ID`/`UI_CLIENT_SECRET` (`spell-ui`, secr
 
 ## Not in place yet
 
-- **Few metrics of this service's own** — the hunspell handle pools, ignored accepted phrases and the entity index only; no eventlog lag, no dictionary size, no spellcheck counters. See [observability.md](observability.md#what-is-missing).
+- **Few metrics of this service's own** — the hunspell handle pools, ignored accepted phrases, the entity index and the entity sync only; no local eventlog lag, no dictionary size, no spellcheck counters.
+- **No initial entity sync.** Entities published before the sync first ran are not mirrored until they are published again. See [observability.md](observability.md#what-is-missing).
 - **No incident history.** The catalogue above is read off the code. The first real incident should be written in with its numbers.

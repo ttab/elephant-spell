@@ -17,13 +17,16 @@ This document does not tell you what to do when a number is wrong — that is [`
 
 `/metrics` is on the profiling listener, port **1081** by default, not on the API port.
 
-**Almost every series this service exposes is registered by a library, not by this repository.** `main` passes `prometheus.DefaultRegisterer` down to `internal`, whose `NewMetrics` registers the service's only collectors of its own, the hunspell handle pools, the count of ignored accepted phrases and the entity index; `main` registers elephantine's pool statistics collector for each database pool it opens. That is a gap rather than a design choice; see [What is missing](#what-is-missing) at the end, and read the rest of this document knowing that apart from the handle pools nothing here measures spellchecking.
+**Almost every series this service exposes is registered by a library, not by this repository.** `main` passes `prometheus.DefaultRegisterer` down to `internal`, whose `NewMetrics` registers the service's only collectors of its own, the hunspell handle pools, the count of ignored accepted phrases, the entity index and the entity sync; `main` registers elephantine's pool statistics collector for each database pool it opens, and instruments the entity sync's repository client. That is a gap rather than a design choice; see [What is missing](#what-is-missing) at the end, and read the rest of this document knowing that apart from the handle pools nothing here measures spellchecking.
 
 | Source | Series |
 |---|---|
 | `internal.NewMetrics`, read from each language's `hunspell.Checker` at scrape time | `spell_hunspell_*` |
 | `internal.NewMetrics`, counted by `Text` | `spell_accepted_ignored_total` |
 | `internal.NewMetrics`, read from the entity index at scrape time | `spell_entities_loaded`, `spell_entity_names_too_long` |
+| `internal.NewMetrics`, set by the entity sync | `spell_entity_sync_*` |
+| `koonkie`, registered by `internal.NewMetrics` | `eventlog_follower_position{follower="entity_sync"}` |
+| `elephantine` HTTP client instrumentation, registered in `main` when the entity sync is on | `client_*{client="repository"}` |
 | `elephantine` service options: the Twirp hooks and the Connect interceptor, which share one set of collectors | `rpc_*` |
 | `elephantine.ErrGroup` | `task_restarts_total` |
 | `elephantine/pg` FanOut recovery | `pg_fanout_eventlog_*` |
@@ -62,8 +65,32 @@ Every series carries a `language` label, one value per embedded dictionary (`sv-
 
 Both series carry a `language` label: one value per embedded dictionary, plus `other` for every entity language this build has no dictionary for. Entity languages come from the repository, so they are bucketed rather than passed through. Every series is reported, at zero when the index holds nothing for it.
 
-- `spell_entities_loaded{language}` — usable entities this replica holds in [the entity index](architecture.md#the-entity-index). **Replicas should agree**; one that disagrees with the others for longer than a drain has missed entity events, and a restart reloads it from the `entity` table. A drop to zero after a reload event means the table holds no usable entities for the language. Nothing writes entities yet, so zero everywhere is the expected value until the entity sync arrives.
+- `spell_entities_loaded{language}` — usable entities this replica holds in [the entity index](architecture.md#the-entity-index). **Replicas should agree**; one that disagrees with the others for longer than a drain has missed entity events, and a restart reloads it from the `entity` table. A drop to zero after a reload event means the table holds no usable entities for the language. Zero everywhere with the entity sync on is the sync mirroring nothing; see [Entity sync](#entity-sync).
 - `spell_entity_names_too_long{language}` — names of loaded entities with more than five words, which the phrase window can never match. The log has a line naming each one when it is loaded. A non-zero value is not an error: the entity is still found by its shorter names, if it has any.
+
+## Entity sync
+
+Reported by the replica holding the `entity-sync` lock, so the series move between replicas on a deployment. The two gauges are `NaN` on every replica that does not hold it, and on all of them when the sync is off.
+
+**The one that needs an alert of its own is `spell_entity_sync_events_total{outcome="denied"}`.** A service account outside the `redaktionen` unit has every fetch refused; the sync logs and skips each one, the position advances and the lag stays healthy while the `entity` table stays empty. Denials with no upserts is a misconfiguration, not a quiet day, and nothing else tells the two apart.
+
+- `spell_entity_sync_events_total{type,event,outcome}` — every repository eventlog event the sync handled. `type` is `person`, `place`, `organisation` or `other`; `event` is `status`, `delete_document`, `document` or `other`; `outcome` is what it did:
+
+  | `outcome` | Meaning |
+  |---|---|
+  | `upserted` | A published version was written to the `entity` table. |
+  | `unpublished` | A usable status of -1; the row, if any, kept with `usable` false. |
+  | `deleted` | A `delete_document`, or a fetch that found the document gone. |
+  | `denied` | The service account may not read the document. Should be zero. |
+  | `invalid` | An unparseable uuid or a document with no title; logged. Should be zero. |
+  | `ignored` | Anything the sync does not act on. The bulk of the traffic, since every repository event is counted. |
+
+  `ignored` growing with the rest flat is a quiet entity desk, not a stuck sync; the position and poll gauges say whether it is moving.
+- `spell_entity_sync_event_timestamp_seconds` — the repository timestamp of the last event handled. **`time()` minus it is the sync's lag**, and it is only meaningful together with the next one.
+- `spell_entity_sync_poll_timestamp_seconds` — when the follower last got a batch back, empty or not; never much older than the ten-second poll wait. A fresh poll with a stale event timestamp is a quiet repository eventlog; both stale is a stuck follower.
+- `eventlog_follower_position{follower="entity_sync",state}` — koonkie's: the repository eventlog id the follower has reached, with `state` `compact` while it reads the compacted log and `tail` after. It should climb with the repository's own eventlog. The design's `spell_entity_sync_position` is this series.
+- `pg_job_lock_held`, `pg_job_lock_restarts_total` and `pg_job_lock_transitions_total` with `name="entity-sync"` — see [Job locks](#job-locks). A rising restart count is the sync failing and backing off; after half an hour of that it ends the process.
+- `client_*{client="repository"}` — elephantine's HTTP client metrics for the repository calls. A rate of failed requests here with restarts climbing is the repository or the network, not the sync.
 
 ## Eventlog fanout
 
@@ -74,13 +101,13 @@ Both series carry a `language` label: one value per embedded dictionary, plus `o
 
 Both are per replica and neither is leader-only. A single replica showing a streak while the others are at zero is that replica's connection; every replica showing one at once is the database or the connection path.
 
-## Job lock
+## Job locks
 
-The only lock is `eventlog-prune`.
+Two locks: `eventlog-prune`, and `entity-sync` when the entity sync is on. What follows is written for the pruner; the same three series with `name="entity-sync"` read the same way, and the sum of `pg_job_lock_held` should be exactly 1 for each.
 
-- `pg_job_lock_held{name="eventlog-prune"}` — 1 on the replica holding it, 0 on every other. **The sum across replicas should be exactly 1.** A sustained 0 everywhere means nobody is pruning and the eventlog is growing without bound; a sustained 2 would mean the lock is not doing its job, which has not been seen.
+- `pg_job_lock_held{name="eventlog-prune"}` — 1 on the replica holding it, 0 on every other. **The sum across replicas should be exactly 1.** A sustained 0 everywhere means nobody is pruning and the local eventlog is growing without bound; a sustained 2 would mean the lock is not doing its job, which has not been seen.
 - `pg_job_lock_transitions_total{name="eventlog-prune"}` — acquisitions and releases. A steady low rate is replicas rolling; a high rate is the lock being stolen repeatedly, which means the holder is not renewing it in time.
-- `pg_job_lock_restarts_total{name="eventlog-prune"}` — restarts after the pruner returned an error. **Any sustained rate here means pruning is failing persistently and only backoff is keeping it alive**; the eventlog is growing meanwhile.
+- `pg_job_lock_restarts_total{name="eventlog-prune"}` — restarts after the pruner returned an error. **Any sustained rate here means pruning is failing persistently and only backoff is keeping it alive**; the local eventlog is growing meanwhile.
 
 ## Connection pools
 
@@ -93,7 +120,7 @@ Every series carries a `pool` label: `main` is the pool queries run on, and `pub
 
 ## Task supervision
 
-- `task_restarts_total` — restarts of the tasks under the `ErrGroup`. All four tasks in this service are `Required`, so this is close to a process-death counter: an increment means something exited and took the process with it. Read it against pod restarts; if they disagree, the difference is crashes that were not task exits.
+- `task_restarts_total` — restarts of the tasks under the `ErrGroup`. All five tasks in this service are `Required`, so this is close to a process-death counter: an increment means something exited and took the process with it. Read it against pod restarts; if they disagree, the difference is crashes that were not task exits.
 
 ## Health
 
@@ -112,6 +139,6 @@ This is the honest list, and it is long enough to matter when reading everything
 
 **Little measures spellchecking.** The hunspell handle pools say whether checks are queueing for hunspell, but there is no counter of checks by language, no histogram of matches per request, no gauge of entries or rules loaded; only the entity index reports its size. `rpc_duration_seconds` on `Check/Text` is the only evidence that the core of the service works at all.
 
-**Nothing measures dictionary freshness.** The eventlog cursor a replica has reached is not exported, and neither is the newest event id in the database, so **eventlog lag — the one number that answers "is this replica serving the current dictionary?" — cannot be computed from metrics.** `pg_fanout_eventlog_poll_saved_streak` says the notification path is broken; it does not say how far behind a replica is, and it reads zero for a replica whose `entry_updater` is failing to drain for some other reason, because a failed drain relays nothing to count.
+**Nothing measures dictionary freshness.** The local eventlog cursor a replica has reached is not exported, and neither is the newest event id in the database, so **local eventlog lag — the one number that answers "is this replica serving the current dictionary?" — cannot be computed from metrics.** `pg_fanout_eventlog_poll_saved_streak` says the notification path is broken; it does not say how far behind a replica is, and it reads zero for a replica whose `entry_updater` is failing to drain for some other reason, because a failed drain relays nothing to count.
 
 Until these exist, the logs are the instrumentation: `drain eventlog on notification`, `poll eventlog` and `prune eventlog` at error level, and `pruned eventlog` with a count at info.

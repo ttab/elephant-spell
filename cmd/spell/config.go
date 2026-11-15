@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 
+	"github.com/ttab/elephant-spell/internal"
 	"github.com/urfave/cli/v3"
 )
 
@@ -215,6 +216,17 @@ func entitySyncConfigFromCLI(c *cli.Command) (entitySyncConfig, error) {
 	conf.Enabled = true
 
 	return conf, nil
+}
+
+// Scopes are the scopes the service account's token is requested with: the
+// entity sync's when it is on, and none when it is off, so that no token is
+// ever fetched for a sync that does not run.
+func (c entitySyncConfig) Scopes() []string {
+	if !c.Enabled {
+		return nil
+	}
+
+	return internal.EntitySyncScopes()
 }
 
 func validateEndpoint(endpoint string) error {

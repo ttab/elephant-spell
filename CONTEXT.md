@@ -6,7 +6,7 @@ This glossary binds prose — documents, issue titles, test names, commit messag
 
 ## Upstream vocabulary
 
-**This service has no upstream elephant glossary.** It imports `elephant-api/spell` — its own API declarations — and nothing else from another service. It does not read the repository's documents and is not a consumer of the platform's eventlog, so none of [`elephant-repository`'s vocabulary](https://github.com/ttab/elephant-repository/blob/main/CONTEXT.md) applies here. Do not reach for it on the assumption that every elephant service speaks it.
+**elephant-repository is this service's one upstream**, and only through the entity sync. The sync follows the repository eventlog and reads entity documents with the service account, so [`elephant-repository`'s vocabulary](https://github.com/ttab/elephant-repository/blob/main/CONTEXT.md) applies to what it reads: document, version, status (the sync acts on `usable` alone), `delete_document` and the repository eventlog itself. Everything else here is this service's own: entries, rules, the local eventlog and the spellcheck terms below do not come from the repository, and the request path never calls it.
 
 `howdah` owns the session and cookie-keyring vocabulary this service's configuration is written in; read [its README](https://github.com/ttab/howdah) when those words matter. `elephantine`, `eltest`, `mage` and `clitools` are framework and tooling dependencies and own no domain vocabulary.
 
@@ -58,13 +58,21 @@ _Avoid_: state, review state, approval
 The quality desk's review of pending entries and rules, done in the admin UI's moderation queue. Accepting keeps an item; rejecting deletes it.
 _Avoid_: approval workflow, review queue (for the activity; the queue is the UI)
 
-**Eventlog**:
-This service's internal change feed: a Postgres table carrying `(language, entry, deleted, kind)` so each replica can bring its in-memory tries in line. **Not the platform's eventlog** — see [False friends](#false-friends).
-_Avoid_: change log, feed, journal
+**Local eventlog**:
+This service's internal change feed: a Postgres table carrying `(language, entry, deleted, kind)` so each replica can bring its in-memory tries and entity index in line. Always qualified, because the repository eventlog is in play too — see [False friends](#false-friends).
+_Avoid_: the eventlog (unqualified), change log, feed, journal
+
+**Repository eventlog**:
+elephant-repository's log of document events, which the entity sync follows. The durable source of truth for documents; nothing in this service writes to it.
+_Avoid_: the eventlog (unqualified), platform eventlog
 
 **Cursor**:
-The highest eventlog id a replica has applied. Held in memory only; never persisted, because a restart reloads full state instead.
+The highest local eventlog id a replica has applied. Held in memory only; never persisted, because a restart reloads full state instead.
 _Avoid_: offset, position, watermark
+
+**Position**:
+The id of the last repository eventlog event the entity sync has applied, stored in `sync_state` under `entity-eventlog` and committed with the rows it produced. Unlike a cursor it is persisted and shared: one replica follows, and whichever holds the lock next resumes from it.
+_Avoid_: cursor, offset
 
 **Drain**:
 Reading and applying every event past the cursor until the log is exhausted. A drain is one operation however many batches it takes.
@@ -75,8 +83,12 @@ The startup pass that loads every current entry, rule and usable entity from the
 _Avoid_: bootstrap, initial load, warm-up
 
 **Entity**:
-A `core/person`, `core/place` or `core/organisation` document in the repository, reduced to what spellchecking needs: its uuid, its type, its language, its title, its names and a description. Stored in the `entity` table and mirrored from the repository, never edited here, so it is never an entry. Only a usable entity is loaded; an entity whose language has no dictionary is loaded too. Nothing writes entity rows yet: the entity sync that mirrors them is still to come.
+A `core/person`, `core/place` or `core/organisation` document in the repository, reduced to what spellchecking needs: its uuid, its type, its language, its title, its names and a description. Stored in the `entity` table and mirrored from the repository, never edited here, so it is never an entry. Only a usable entity is loaded; an entity whose language has no dictionary is loaded too. The entity sync writes the rows.
 _Avoid_: known entity, tag, concept
+
+**Entity sync**:
+The single-leader background job that mirrors the repository's entities into the `entity` table: today the follower of the repository eventlog, which acts on `usable` status events and `delete_document` for the three entity types and fetches exactly the published version. Its changes reach every replica through the local eventlog. Distinct from a drain, which applies the local eventlog to a replica's memory.
+_Avoid_: import, replication, entity drain
 
 **Entity name**:
 One string an entity is known by: its title, or the title of one of its `core/alias` blocks. Matched with its exact casing only, so "Sten" is a name and "sten" is not. A name may belong to more than one entity, and a name with more words than a phrase is stored but never matched as a unit.
@@ -112,9 +124,9 @@ _Avoid_: protocol, transport, mount (for the protocol; a mount is the registrati
 
 ## False friends
 
-**`eventlog` means something different here than it does in the platform.** elephant-repository's eventlog is the durable source of truth from which state is rebuilt. This service's eventlog is a transport: it is pruned to one hour, nothing is ever recovered from it, and a restarting replica ignores it entirely and reloads from the `entry` and `rule` tables. A document that says "the eventlog" without saying whose has to be fixed.
+**Two eventlogs are in play, and they are not alike.** The repository eventlog is the durable source of truth the entity sync follows, from a position it persists. The local eventlog is a transport: it is pruned to one hour, nothing is ever recovered from it, and a restarting replica ignores it entirely and reloads from the `entry`, `rule` and `entity` tables. Say "repository eventlog" or "local eventlog"; a document that says "the eventlog" without saying whose has to be fixed.
 
-**`status` is moderation state, not workflow status.** The platform's status is a named pointer to a document version. Here it is whether the quality desk has looked at an entry yet.
+**`status` is moderation state, not workflow status.** The platform's status is a named pointer to a document version. Here it is whether the quality desk has looked at an entry yet. The one place the platform's sense appears is the entity sync, which acts on an entity's `usable` status; say "usable status" there.
 
 **`accepted` names two unrelated things.** An `accepted` entry or rule has passed moderation and is stored; an accepted phrase is a string a client sends with one `Text` request so that it is not reported, and nothing about it is stored. Say "accepted phrase" for the second.
 
@@ -128,7 +140,7 @@ Shipped identifiers that disagree with the terms above, recorded rather than ren
 
 | Identifier | Term | Why it stays |
 |---|---|---|
-| `eventlog` table and channel | Eventlog, in the local sense | Renaming the channel would need every replica restarted in lockstep to avoid a window where publishers and subscribers disagree. |
+| `eventlog` table and channel | Local eventlog | Renaming the channel would need every replica restarted in lockstep to avoid a window where publishers and subscribers disagree. |
 | `entry` column on `eventlog` | Holds the *entry text* for word events, the **rule id as text** for rule events, and the **entity uuid**, or `*` to reload a language, for entity events | A consequence of one log serving several kinds of item; see [ADR-0002](docs/adr/0002-rules-keyed-by-id.md). |
 | `ListEntriesRequest.query` | Was `prefix` until v1.5.0, when the search stopped being prefix-only | Already renamed once; the current name is correct. |
 | `CustomEntry.case_sensitive` | Entry, case sensitivity | Field on the shipped protobuf message. |

@@ -12,6 +12,7 @@ import (
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/ttab/elephant-api/repository"
 	spellapi "github.com/ttab/elephant-api/spell"
 	"github.com/ttab/elephant-api/spell/spellconnect"
 	spellweb "github.com/ttab/elephant-spell"
@@ -43,7 +44,16 @@ type Stack struct {
 type StackOption func(o *stackOptions)
 
 type stackOptions struct {
-	noUI bool
+	noUI      bool
+	documents repository.Documents
+}
+
+// WithRepository runs the entity sync against documents, the way a
+// deployment with REPOSITORY_ENDPOINT set does.
+func WithRepository(documents repository.Documents) StackOption {
+	return func(o *stackOptions) {
+		o.documents = documents
+	}
 }
 
 // WithoutUI starts the server without the web UI, the way a deployment with
@@ -123,6 +133,7 @@ func NewStack(t T, opts ...StackOption) *Stack {
 		Locales:         mustSub(t, spellweb.LocaleFS, "locales"),
 		Assets:          mustSub(t, spellweb.AssetFS, "assets"),
 		Docs:            docs.FS,
+		Documents:       o.documents,
 	}
 
 	if !o.noUI {

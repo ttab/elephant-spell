@@ -3,10 +3,14 @@ package internal
 import (
 	"fmt"
 	"maps"
+	"math"
 	"slices"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/ttab/elephant-api/repository"
 	"github.com/ttab/elephantine"
+	"github.com/ttab/koonkie"
 )
 
 // Metric label names.
@@ -19,7 +23,64 @@ const (
 	// this build has no dictionary for. Entity languages come from the
 	// repository, so they are bucketed rather than passed through.
 	languageOther = "other"
+
+	// labelType is a repository document type, shortened: person, place,
+	// organisation or other.
+	labelType = "type"
+	// labelEvent is a repository eventlog event type: status,
+	// delete_document, document or other.
+	labelEvent = "event"
+	// labelOutcome is what the entity sync did with an event, one of the
+	// outcome* constants.
+	labelOutcome = "outcome"
+
+	// followerEntitySync is the follower label value of the entity sync on
+	// koonkie's eventlog_follower_position.
+	followerEntitySync = "entity_sync"
 )
+
+// Document type label values. Every repository event the entity sync sees is
+// counted, so any type but the three entity types is other.
+const (
+	typeLabelPerson       = "person"
+	typeLabelPlace        = "place"
+	typeLabelOrganisation = "organisation"
+	typeLabelOther        = "other"
+)
+
+func docTypeLabel(docType string) string {
+	switch docType {
+	case TypePerson:
+		return typeLabelPerson
+	case TypePlace:
+		return typeLabelPlace
+	case TypeOrganisation:
+		return typeLabelOrganisation
+	default:
+		return typeLabelOther
+	}
+}
+
+// Event type label values.
+const (
+	eventLabelStatus   = eventStatus
+	eventLabelDelete   = eventDeleteDocument
+	eventLabelDocument = "document"
+	eventLabelOther    = "other"
+)
+
+func eventTypeLabel(event string) string {
+	switch event {
+	case eventStatus:
+		return eventLabelStatus
+	case eventDeleteDocument:
+		return eventLabelDelete
+	case eventLabelDocument:
+		return eventLabelDocument
+	default:
+		return eventLabelOther
+	}
+}
 
 // Metrics holds the collectors the service owns.
 type Metrics struct {
@@ -31,6 +92,9 @@ type Metrics struct {
 	// AcceptedIgnored counts the accepted phrases Text ignored because
 	// they have more words than the phrase window, by language.
 	AcceptedIgnored *prometheus.CounterVec
+
+	// EntitySync reports the repository eventlog follower.
+	EntitySync *EntitySyncMetrics
 }
 
 // NewMetrics registers every collector the service owns with reg.
@@ -57,12 +121,137 @@ func NewMetrics(
 			" longer than spell can honour.",
 	}, []string{labelLanguage})
 
-	err := h.Err()
+	sync, err := newEntitySyncMetrics(reg)
+	if err != nil {
+		return nil, err
+	}
+
+	m.EntitySync = sync
+
+	err = h.Err()
 	if err != nil {
 		return nil, fmt.Errorf("register collectors: %w", err)
 	}
 
 	return &m, nil
+}
+
+// EntitySyncMetrics covers the entity sync's repository eventlog follower.
+// It is reported by the replica holding the entity-sync lock, so the series
+// move between replicas on a deployment, and the gauges are NaN on a replica
+// that does not hold it. Its methods do nothing on a nil receiver.
+type EntitySyncMetrics struct {
+	follower  *koonkie.PrometheusFollowerMetrics
+	events    *prometheus.CounterVec
+	eventTime prometheus.Gauge
+	pollTime  prometheus.Gauge
+}
+
+func newEntitySyncMetrics(reg prometheus.Registerer) (*EntitySyncMetrics, error) {
+	var m EntitySyncMetrics
+
+	h := elephantine.NewMetricsHelper(reg)
+
+	h.CounterVec(&m.events, prometheus.CounterOpts{
+		Name: "spell_entity_sync_events_total",
+		Help: "Repository eventlog events the entity sync handled, by" +
+			" document type, event type and what it did. The follower" +
+			" position advances just as fast over events it skipped," +
+			" so this is what tells work from motion. Any rate on" +
+			" outcome=\"denied\" means the service account may not read" +
+			" entity documents, typically because it is outside the" +
+			" redaktionen unit: the sync then runs cleanly and mirrors" +
+			" nothing.",
+	}, []string{labelType, labelEvent, labelOutcome})
+
+	h.Gauge(&m.eventTime, prometheus.GaugeOpts{
+		Name: "spell_entity_sync_event_timestamp_seconds",
+		Help: "Repository timestamp of the last event the entity sync" +
+			" handled; time() minus it is the sync's lag. Read it with" +
+			" spell_entity_sync_poll_timestamp_seconds: both stale means" +
+			" the follower is stuck, a fresh poll with a stale event" +
+			" means the repository eventlog is quiet. NaN on a replica" +
+			" that does not hold the entity-sync lock.",
+	})
+
+	h.Gauge(&m.pollTime, prometheus.GaugeOpts{
+		Name: "spell_entity_sync_poll_timestamp_seconds",
+		Help: "When the entity sync last got a batch back from the" +
+			" repository eventlog, empty or not. It should never be" +
+			" much older than the ten second poll wait. NaN on a" +
+			" replica that does not hold the entity-sync lock.",
+	})
+
+	err := h.Err()
+	if err != nil {
+		return nil, fmt.Errorf("register entity sync metrics: %w", err)
+	}
+
+	// koonkie registers its own eventlog_follower_position gauge, the
+	// follower's repository eventlog position by follower and state.
+	follower, err := koonkie.NewPrometheusFollowerMetrics(
+		reg, followerEntitySync)
+	if err != nil {
+		return nil, fmt.Errorf("register follower metrics: %w", err)
+	}
+
+	m.follower = follower
+
+	// Zero would read as "nothing since the epoch" on every replica that
+	// is not following.
+	m.idle()
+
+	return &m, nil
+}
+
+// followerMetrics returns the follower position gauge for koonkie.
+func (m *EntitySyncMetrics) followerMetrics() *koonkie.PrometheusFollowerMetrics {
+	if m == nil {
+		return nil
+	}
+
+	return m.follower
+}
+
+// idle blanks the gauges that only mean something on the replica holding
+// the entity-sync lock.
+func (m *EntitySyncMetrics) idle() {
+	if m == nil {
+		return
+	}
+
+	m.eventTime.Set(math.NaN())
+	m.pollTime.Set(math.NaN())
+}
+
+// polled records a completed poll of the repository eventlog.
+func (m *EntitySyncMetrics) polled(at time.Time) {
+	if m == nil {
+		return
+	}
+
+	m.pollTime.Set(float64(at.Unix()))
+}
+
+// handled records what the sync did with an event. The event timestamp is the
+// repository's, in RFC 3339; an unparseable one leaves the gauge alone rather
+// than moving it back to the zero time.
+func (m *EntitySyncMetrics) handled(
+	item *repository.EventlogItem, outcome string,
+) {
+	if m == nil {
+		return
+	}
+
+	m.events.WithLabelValues(
+		docTypeLabel(item.Type), eventTypeLabel(item.Event), outcome).Inc()
+
+	ts, err := time.Parse(time.RFC3339, item.Timestamp)
+	if err != nil {
+		return
+	}
+
+	m.eventTime.Set(float64(ts.Unix()))
 }
 
 // hunspellCollector reports the state of each language's hunspell handle

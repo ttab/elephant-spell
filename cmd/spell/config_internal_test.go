@@ -269,6 +269,18 @@ func TestEntitySyncConfig(t *testing.T) {
 				t.Errorf("reason = %q, want %q",
 					conf.OffReason, tc.wantReason)
 			}
+
+			// The service account's token is requested with the
+			// sync's read scopes only while the sync is on.
+			var wantScopes []string
+
+			if tc.wantEnabled {
+				wantScopes = []string{"eventlog_read", "doc_read"}
+			}
+
+			if got := conf.Scopes(); !slices.Equal(got, wantScopes) {
+				t.Errorf("scopes = %q, want %q", got, wantScopes)
+			}
 		})
 	}
 }

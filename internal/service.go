@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/ttab/elephant-api/repository"
 	"github.com/ttab/elephant-api/spell"
 	"github.com/ttab/elephant-api/spell/spellconnect"
 	"github.com/ttab/elephant-spell/dictionaries"
@@ -103,6 +104,11 @@ type Parameters struct {
 	// expand to, all of its "{a|b}" patterns together. Zero means
 	// DefaultMaxExpansions.
 	MaxExpansions int
+
+	// Documents is the repository client the entity sync follows the
+	// repository eventlog and fetches entity documents with, authenticated
+	// as the service account. Nil leaves the entity sync off.
+	Documents repository.Documents
 
 	// OIDC configuration for the web UI. When OIDCProvider is nil the
 	// web UI is not served.
@@ -223,6 +229,7 @@ func NewApplication(
 		languages:  languages,
 		entities:   entities,
 		metrics:    metrics,
+		documents:  p.Documents,
 		updates:    updates,
 		subscriber: subscriber,
 
@@ -244,6 +251,10 @@ type Application struct {
 
 	// entities holds every loaded entity, for all languages at once.
 	entities *EntityIndex
+
+	// documents is the repository client of the entity sync, nil when
+	// the sync is off.
+	documents repository.Documents
 
 	// metrics holds the service's collectors. It is nil in tests that
 	// build an Application by hand.
@@ -334,6 +345,9 @@ func (a *Application) Run(ctx context.Context) error {
 			joblock.Options{},
 			a.runEventlogPruner)
 	})
+
+	// Off, and opting out of the group, without a repository client.
+	grp.Required(entitySyncTask, a.entitySyncJob(grace))
 
 	err = grp.Wait()
 	if err != nil {

@@ -14,11 +14,25 @@ Each entry has the following fields:
 | **Text** | The correct word or phrase. |
 | **Status** | `accepted` or `pending`. Both are active in the spellchecker; corrections based on a `pending` entry are flagged as such in the response so clients can mark them as unreviewed. Pending entries are worked through in the moderation queue. |
 | **Description** | Optional explanation shown to editors as context for the correction. |
-| **Correction level** | `error` flags the text as wrong, `suggestion` offers a softer recommendation. |
+| **Correction level** | Applies to the entry's common mistakes and forms: `error` flags a match as wrong, `suggestion` offers a softer recommendation. An entry with neither only marks its text as correct and reports nothing, so the form offers the level once a common mistake or a form has been added. See [words with several senses](#words-with-several-senses). |
 | **Common mistakes** | Misspellings or alternative spellings that should be corrected to the entry text. |
 | **Forms** | Maps specific incorrect inflections to specific correct replacements. |
 | **Case sensitive** | When off (the default), the text and common mistakes match regardless of casing, and suggestions take on the leading-capital style of the matched word — so a lowercase entry is still caught at the start of a sentence. Enable it for proper nouns that must only match their exact casing. A case-sensitive entry also corrects its own *miscasings*: any leading-letter variant of the text or a common mistake (e.g. "mexico city", "Mexico city") is flagged and suggested back to the exact casing ("Mexico City"). |
 | **Context guards** | Optional limits on the words next to a match (see below). |
+
+## Words with several senses
+
+An entry that lists only its own text says "this is correct" and nothing more:
+the text is kept away from hunspell and never reported, whatever level the
+entry has. There is nothing to correct *from*, so the level has nothing to
+apply to.
+
+A string that is right in one sense and wrong in another is therefore entered
+as a **common mistake at suggestion level**, with a description that says when
+to change it. The entry's text is the spelling to suggest, the ambiguous
+string is the common mistake, and the editor sees a soft prompt and decides.
+An entry that names only the ambiguous string itself produces no prompt at
+all.
 
 ## Context guards
 

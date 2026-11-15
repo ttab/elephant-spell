@@ -216,6 +216,50 @@
     }
   });
 
+  // --- correction level ----------------------------------------------------
+
+  // syncLevel shows the correction level only while the entry has something to
+  // correct from: a common mistake or a form. The level means nothing for an
+  // entry that only names its own correct text. Hiding leaves the select in
+  // the form, so a stored level is kept on save.
+  function syncLevel(form) {
+    var group = form && form.querySelector("[data-level-group]");
+    if (!group) {
+      return;
+    }
+
+    var corrects = false;
+
+    var mistakes = form.querySelector('code-input[name="common_mistakes"]');
+    if (mistakes && (mistakes.value || "").trim() !== "") {
+      corrects = true;
+    }
+
+    form.querySelectorAll('input[name="forms_incorrect"]').forEach(function (el) {
+      if (el.value.trim() !== "") {
+        corrects = true;
+      }
+    });
+
+    var control = group.querySelector("[data-level-control]");
+    var hint = group.querySelector("[data-level-hint]");
+
+    if (control) {
+      control.hidden = !corrects;
+    }
+
+    if (hint) {
+      hint.hidden = corrects;
+    }
+  }
+
+  document.addEventListener("input", function (e) {
+    var form = e.target.closest && e.target.closest("form");
+    if (form) {
+      syncLevel(form);
+    }
+  });
+
   // --- forms rows ----------------------------------------------------------
 
   document.addEventListener("click", function (e) {
@@ -239,9 +283,12 @@
     if (remove) {
       e.preventDefault();
       var row = remove.closest(".forms-row");
+      var form = remove.closest("form");
       if (row) {
         row.remove();
       }
+
+      syncLevel(form);
     }
   });
 

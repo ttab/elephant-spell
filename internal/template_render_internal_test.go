@@ -317,6 +317,80 @@ func TestEntryFormRender(t *testing.T) {
 		}
 	})
 
+	// The correction level applies only to what an entry corrects, so the
+	// form offers it only when there is a common mistake or a form, and
+	// otherwise says what the level is for.
+	levelCases := []struct {
+		name     string
+		contents dictionariesContents
+		offered  bool
+	}{
+		{"new entry hides the level", dictionariesContents{
+			Language: "sv-se", NewEntry: true, CanWrite: true,
+		}, false},
+		{"bare entry hides the level", dictionariesContents{
+			Language: "sv-se", CanWrite: true,
+			Entry: &uiEntry{Entry: "alltför", Level: "suggestion"},
+		}, false},
+		{"blank common mistake hides the level", dictionariesContents{
+			Language: "sv-se", CanWrite: true,
+			Entry: &uiEntry{
+				Entry: "alltför", Level: "error",
+				CommonMistakes: []string{" "},
+			},
+		}, false},
+		{"common mistake offers the level", dictionariesContents{
+			Language: "sv-se", CanWrite: true,
+			Entry: &uiEntry{
+				Entry: "alltför", Level: "error",
+				CommonMistakes: []string{"alltfor"},
+			},
+		}, true},
+		{"form offers the level", dictionariesContents{
+			Language: "sv-se", CanWrite: true,
+			Entry: &uiEntry{
+				Entry: "fängelse", Level: "error",
+				Forms: map[string]string{"fängelsen": "fängelser"},
+			},
+		}, true},
+	}
+
+	for _, tc := range levelCases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := renderEntryForm(t, tc.contents)
+
+			controlHidden := strings.Contains(out, "data-level-control hidden")
+			hintHidden := strings.Contains(out, "data-level-hint hidden")
+
+			if controlHidden == tc.offered {
+				t.Errorf("level control hidden = %v, want %v",
+					controlHidden, !tc.offered)
+			}
+
+			if hintHidden != tc.offered {
+				t.Errorf("level hint hidden = %v, want %v",
+					hintHidden, tc.offered)
+			}
+
+			// The select stays in the form either way, so saving a bare
+			// entry keeps the level it has stored.
+			if !strings.Contains(out, `name="level"`) {
+				t.Error("the level select must stay in the form")
+			}
+		})
+	}
+
+	t.Run("hidden level keeps the stored value", func(t *testing.T) {
+		out := renderEntryForm(t, dictionariesContents{
+			Language: "sv-se", CanWrite: true,
+			Entry: &uiEntry{Entry: "alltför", Level: "suggestion"},
+		})
+
+		if !strings.Contains(out, `value="suggestion" selected`) {
+			t.Error("a bare entry's stored level should stay selected")
+		}
+	})
+
 	t.Run("read-only hides editing controls", func(t *testing.T) {
 		out := renderEntryForm(t, dictionariesContents{
 			Language: "sv-se",

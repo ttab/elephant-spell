@@ -182,6 +182,25 @@ type uiEntry struct {
 	NotAfter       string
 }
 
+// HasCorrections reports whether the entry has something to correct from: a
+// common mistake or a form. The correction level only applies to those, so the
+// entry form only offers it when there is one.
+func (e uiEntry) HasCorrections() bool {
+	for _, m := range e.CommonMistakes {
+		if strings.TrimSpace(m) != "" {
+			return true
+		}
+	}
+
+	for incorrect := range e.Forms {
+		if strings.TrimSpace(incorrect) != "" {
+			return true
+		}
+	}
+
+	return false
+}
+
 func customEntryToUI(e *spell.CustomEntry) uiEntry {
 	level := uiLevelError
 	if e.Level == spell.CorrectionLevel_LEVEL_SUGGESTION {

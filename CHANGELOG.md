@@ -102,6 +102,10 @@ Changes:
   `entries`, `_new`, `_validate` or `_expansions` can be opened and saved.
   Links to the old `/dictionaries/{language}/{text}` address redirect to the
   new one.
+- The entry form offers the correction level only once the entry has a common
+  mistake or a form, since the level applies to nothing else; an entry keeps
+  the level it has stored. See
+  [words with several senses](docs/guide/dictionaries.md#words-with-several-senses).
 - The entry form's common-mistakes preview counts combinations without
   generating them, and marks the line that takes the entry over the
   expansion limit.

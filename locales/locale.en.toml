@@ -175,6 +175,9 @@ other = "Description"
 [CommonMistakes]
 other = "Common mistakes"
 
+[CorrectionLevelHint]
+other = "A level applies to what this entry corrects; add a common mistake or a form first."
+
 [CorrectionLevel]
 other = "Correction level"
 

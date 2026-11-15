@@ -175,6 +175,9 @@ other = "Beskrivelse"
 [CommonMistakes]
 other = "Vanlige feil"
 
+[CorrectionLevelHint]
+other = "Et nivå gjelder det ordet retter; legg først til en vanlig feil eller en form."
+
 [CorrectionLevel]
 other = "Korrigeringsnivå"
 

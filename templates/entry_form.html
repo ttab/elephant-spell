@@ -46,12 +46,20 @@
       <input type="text" id="description" name="description" value="{{if .Entry}}{{.Entry.Description}}{{end}}" {{if not .CanWrite}}disabled{{end}}>
     </div>
 
-    <div class="form-group">
+    {{/* The level applies only to what the entry corrects, so the control is
+         offered only once there is a common mistake or a form; spell-editor.js
+         reveals and hides it as they are added and removed. The select stays
+         in the form while hidden, so a stored level is kept on save. */}}
+    {{$corrects := and .Entry .Entry.HasCorrections}}
+    <div class="form-group" data-level-group>
       <label for="level">{{t "CorrectionLevel" "Correction level"}}</label>
-      <select id="level" name="level" {{if not .CanWrite}}disabled{{end}}>
-        <option value="error" {{if and .Entry (eq (print .Entry.Level) "error")}}selected{{end}}>{{t "Error" "Error"}}</option>
-        <option value="suggestion" {{if and .Entry (eq (print .Entry.Level) "suggestion")}}selected{{end}}>{{t "Suggestion" "Suggestion"}}</option>
-      </select>
+      <div data-level-control {{if not $corrects}}hidden{{end}}>
+        <select id="level" name="level" {{if not .CanWrite}}disabled{{end}}>
+          <option value="error" {{if and .Entry (eq (print .Entry.Level) "error")}}selected{{end}}>{{t "Error" "Error"}}</option>
+          <option value="suggestion" {{if and .Entry (eq (print .Entry.Level) "suggestion")}}selected{{end}}>{{t "Suggestion" "Suggestion"}}</option>
+        </select>
+      </div>
+      <div class="help-text" data-level-hint {{if $corrects}}hidden{{end}}>{{t "CorrectionLevelHint" "A level applies to what this entry corrects; add a common mistake or a form first."}}</div>
     </div>
 
     <div class="form-group">

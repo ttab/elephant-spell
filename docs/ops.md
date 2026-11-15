@@ -31,7 +31,7 @@ One process with two halves that fail independently in principle and not in prac
 | `ttab/elephant-spell` | This service. |
 | `ttab/elephant-platform` | Where it is deployed from, and where its configuration and secrets live. |
 | `ttab/elephant-api` | The `elephant.spell.*` protobuf declarations its clients are generated from, and the repository client the entity sync uses. |
-| `ttab/elephant-repository` | The source of the entities: the entity sync follows its eventlog and reads entity documents. |
+| `ttab/elephant-repository` | The source of the entities: the entity sync lists them once with `Documents.ListDocuments` (v1.11.0 or later), then follows its eventlog and reads entity documents. |
 | `ttab/koonkie` | The repository eventlog follower. |
 | `ttab/howdah` | The web UI framework: OIDC login, session cookies, the page mux. |
 | `ttab/elephantine` | The API server, auth, job locks and the LISTEN/NOTIFY plumbing. |
@@ -143,6 +143,8 @@ No database access is on this path. **A spellcheck is served entirely from memor
   every replica drains the local eventlog into its entity index
 ```
 
+**Before the follower starts, the initial sync lists what is already published.** On the first run, and after an operator has asked for a re-run, the same replica pins the follower to the repository eventlog's tail and pages `Documents.ListDocuments` for every usable person, place and organisation, writing the rows without per-entity events and finishing with one reload event per language. See [the initial sync](architecture.md#the-initial-sync).
+
 **Only a publish shows.** The sync reacts to the `usable` status and fetches the version it points at, so a saved but unpublished edit to a title, alias or description is not matched or shown until it is published. Somebody will ask why their edit is missing; that is why.
 
 ## Single-leader work
@@ -150,7 +152,7 @@ No database access is on this path. **A spellcheck is served entirely from memor
 | Lock | Does | When nobody holds it |
 |---|---|---|
 | `eventlog-prune` | Deletes events older than an hour, every 15 minutes. | The local eventlog grows without bound. Nothing breaks quickly — reads are cursor-based and indexed — but the table and its bloat grow until somebody notices. |
-| `entity-sync` | Follows the repository eventlog and mirrors entities into the `entity` table. Only when `REPOSITORY_ENDPOINT` is set and `NO_ENTITY_SYNC` is not. | Entities go stale: new names are flagged as misspellings, deleted ones are still offered. Checks are otherwise unaffected. |
+| `entity-sync` | The initial sync until it is done, then the repository eventlog follower, into the `entity` table. Only with `REPOSITORY_ENDPOINT` set and `NO_ENTITY_SYNC` not. | Entities go stale: new names are flagged as misspellings, deleted ones are still offered. Checks are otherwise unaffected. |
 
 ## Where state lives
 
@@ -158,7 +160,7 @@ No database access is on this path. **A spellcheck is served entirely from memor
 |---|---|---|
 | `entry`, `rule` tables | The custom dictionary and the pattern rules. | **Yes.** Everything else is derived. |
 | `entity` table | The entities, mirrored from the repository by the entity sync. | Here, yes: replicas load from it. The repository owns the entities themselves. |
-| `sync_state` table | `entity-eventlog`: the entity sync's position in the repository eventlog. | Yes, for the sync: it resumes from there. Deleting the row makes the next run start at the repository eventlog's tail, skipping what happened in between. |
+| `sync_state` table | `entity-eventlog`: the follower's repository eventlog position. `entity-initial-sync`: the initial sync's progress. | Yes, for the sync: it resumes from there. See [Re-running the initial entity sync](#re-running-the-initial-entity-sync) before deleting either. |
 | `eventlog` table | The local eventlog, one hour deep. | No. A transport, not a record. |
 | In-memory tries, per replica | The working copy that answers every check, and one entity index shared by all languages. | No. Rebuilt from `entry`, `rule` and `entity` on start. |
 | Embedded hunspell dictionaries | The base language dictionaries. | Yes, and they ship in the binary — changing one is a release. |
@@ -220,7 +222,34 @@ Out of order, the common one is (2): a rollout where every pod crashloops on `no
 
 **The signal:** `time() - spell_entity_sync_event_timestamp_seconds` growing on the replica holding the sync while `spell_entity_sync_poll_timestamp_seconds` is fresh means the repository eventlog is quiet, not stuck; both stale, or `NaN` on every replica, means nothing is following. `pg_job_lock_restarts_total{name="entity-sync"}` climbing means the sync is failing and backing off; each failed attempt is logged as `failed to run entity_sync in job lock`, and a sync that has given up as `run the entity sync`.
 
-**What to do:** with both gauges `NaN` everywhere, check that `REPOSITORY_ENDPOINT` is set and `NO_ENTITY_SYNC` is not; the startup log says `the entity sync is off` and why. With restarts climbing, read the logged error: an unreachable repository or token endpoint resolves itself when they come back, and a document that fails the same way on every attempt holds the sync at that event until somebody looks. An entity published before the sync first ran is not mirrored at all; there is no initial sync yet.
+**What to do:** with both gauges `NaN` everywhere, check that `REPOSITORY_ENDPOINT` is set and `NO_ENTITY_SYNC` is not; the startup log says `the entity sync is off` and why. With restarts climbing, read the logged error: an unreachable repository or token endpoint resolves itself when they come back, and a document that fails the same way on every attempt holds the sync at that event until somebody looks. 
+### The initial entity sync never completes
+
+**What it looks like:** a new deployment of the sync, or a re-run, where entities published long ago are still flagged, and nothing published since arrives either: the follower does not start until the initial sync is done, so nothing is current.
+
+**The signal:** `spell_initial_entity_sync_entities_total` stops rising before the log line `completed the initial entity sync`; `spell_entity_sync_poll_timestamp_seconds` stays `NaN` because the follower has not polled. The `entity-initial-sync` row shows how far it got:
+
+```sql
+SELECT data, updated FROM sync_state WHERE name = 'entity-initial-sync';
+```
+
+`after` is the cursor of the next page and `updated` when the last page was written. A failed run logs `failed to run entity_sync in job lock` and resumes from that cursor after its backoff, redoing at most one page.
+
+**What to do:** read the logged error. A repository that is down resolves itself, and a cursor the repository no longer accepts starts the run over by itself (`the repository rejected the initial entity sync cursor, starting over`). A listing that keeps failing in the same place for half an hour ends the process, like any sync failure. A `rate(spell_initial_entity_sync_entities_total{outcome="invalid"}[5m])` is documents without a title or with a bad uuid, which are skipped, not fatal.
+
+### Re-running the initial entity sync
+
+**An operator action, not a button.** The admin UI's resync only makes the replicas reload from the `entity` table; re-running the initial sync lists every entity in the repository again, and belongs to someone who has decided the table itself is wrong — after an outage of the sync long enough for deletes to have been missed, or after the service account's access was fixed.
+
+1. Delete the progress row:
+
+   ```sql
+   DELETE FROM sync_state WHERE name = 'entity-initial-sync';
+   ```
+
+2. Restart the replica holding the `entity-sync` lock, or roll the deployment. The sync only looks at the row when it starts; `SELECT holder FROM job_lock WHERE name = 'entity-sync'` names the replica, as `<id>.<pod name>`.
+
+The new run pins the follower to the repository eventlog's current tail, lists every usable entity, deletes the rows it did not list, and ends with a reload event per language, so every replica rebuilds its entity index; memory for the index roughly doubles while a language is rebuilt. Until it completes the follower does not run, so watch it as under [The initial entity sync never completes](#the-initial-entity-sync-never-completes). Deleting `entity-eventlog` alone does not re-run it: that only restarts the follower at the tail and skips what happened in between.
 
 ### The entity sync runs cleanly and mirrors nothing
 
@@ -228,7 +257,9 @@ Out of order, the common one is (2): a rollout where every pod crashloops on `no
 
 **The signal:** `spell_entity_sync_events_total{outcome="denied"}` rising, with `outcome="upserted"` flat. Each denial is logged as `skip entity: the service account may not read it`.
 
-**What to do:** the service account is outside the `redaktionen` unit, or lacks `doc_read`. A sync whose events are all denied is a misconfiguration, not a quiet day, and this metric is the only thing that tells them apart, so it deserves an alert of its own; see [observability.md](observability.md#entity-sync). Fix the account in keycloak-configuration. The skipped entities are not retried: they arrive with their next publish.
+The initial sync is quieter still: the listing leaves out what the account may not read without saying so, and nothing counts it as denied. A completed initial sync with `spell_initial_entity_sync_entities_total` far below the number of entities in the repository is the same misconfiguration.
+
+**What to do:** the service account is outside the `redaktionen` unit, or lacks `doc_read`. A sync whose events are all denied is a misconfiguration, not a quiet day, and this metric is the only thing that tells them apart, so it deserves an alert of its own; see [observability.md](observability.md#entity-sync). Fix the account in keycloak-configuration. The skipped entities are not retried: they arrive with their next publish, or all at once with a [re-run of the initial sync](#re-running-the-initial-entity-sync).
 
 ### Requests that used to be refused with 403 are now refused with 401
 
@@ -299,5 +330,4 @@ The second-order exposure has been looked at and accepted: entity titles, aliase
 ## Not in place yet
 
 - **Few metrics of this service's own** — the hunspell handle pools, ignored accepted phrases, the entity index and the entity sync only; no local eventlog lag, no dictionary size, no spellcheck counters.
-- **No initial entity sync.** Entities published before the sync first ran are not mirrored until they are published again. See [observability.md](observability.md#what-is-missing).
 - **No incident history.** The catalogue above is read off the code. The first real incident should be written in with its numbers.

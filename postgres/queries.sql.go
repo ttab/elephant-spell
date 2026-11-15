@@ -12,6 +12,20 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const databaseNow = `-- name: DatabaseNow :one
+SELECT now()::timestamptz
+`
+
+// DatabaseNow returns the database's clock, the start of the current
+// transaction. The initial entity sync stamps its rows with it and sweeps by
+// it, so that no replica's own clock is compared with another's.
+func (q *Queries) DatabaseNow(ctx context.Context) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, databaseNow)
+	var column_1 pgtype.Timestamptz
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const deleteEntity = `-- name: DeleteEntity :exec
 DELETE FROM entity WHERE uuid = $1
 `
@@ -276,6 +290,30 @@ func (q *Queries) ListDictionaries(ctx context.Context) ([]ListDictionariesRow, 
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listEntityLanguages = `-- name: ListEntityLanguages :many
+SELECT DISTINCT language FROM entity ORDER BY language
+`
+
+func (q *Queries) ListEntityLanguages(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, listEntityLanguages)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var language string
+		if err := rows.Scan(&language); err != nil {
+			return nil, err
+		}
+		items = append(items, language)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -688,6 +726,35 @@ func (q *Queries) ReadEventlog(ctx context.Context, arg ReadEventlogParams) ([]E
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const removeEntitiesNotUpdatedSince = `-- name: RemoveEntitiesNotUpdatedSince :many
+DELETE FROM entity WHERE updated < $1
+RETURNING language
+`
+
+// RemoveEntitiesNotUpdatedSince deletes every entity row written before a
+// point in time and returns the language of each, the sweep that ends an
+// initial entity sync: whatever the listing did not write again is no longer
+// a usable entity in the repository.
+func (q *Queries) RemoveEntitiesNotUpdatedSince(ctx context.Context, since pgtype.Timestamptz) ([]string, error) {
+	rows, err := q.db.Query(ctx, removeEntitiesNotUpdatedSince, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var language string
+		if err := rows.Scan(&language); err != nil {
+			return nil, err
+		}
+		items = append(items, language)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

@@ -497,8 +497,6 @@ docker run -e CONN_STRING=postgres://... -e OIDC_CONFIG=... elephant-spell
 
 ## Pending work
 
-**No initial entity sync.** The entity sync mirrors entities as they are published from the moment it first runs; one published before that is not mirrored until it is published again.
-
 **Few metrics of its own.** Beyond the pool statistics `main` wires up, the service's own collectors are the hunspell handle pools, the ignored accepted phrases, the entity index and the entity sync: everything else on `/metrics` comes from elephantine, the job lock, the FanOut recovery tracker and the Go runtime. Nothing counts spellchecks, nothing reports how many entries or rules a replica has loaded, and — the one that bites — **local eventlog lag is not exported**, so "is this replica serving the current dictionary?" cannot be answered from monitoring. [`docs/observability.md`](docs/observability.md#what-is-missing) has the full list and what stands in for it meanwhile.
 
 **The Twirp mount is still carrying the traffic.** Both stacks are served, but nothing has moved onto Connect yet. `rpc_protocol_responses_total{protocol="twirp"}` going to zero for a method is what says its Twirp mount can be removed, and the `client_id` label names the callers that have to move first.

@@ -67,7 +67,7 @@ elephant-repository's log of document events, which the entity sync follows. The
 _Avoid_: the eventlog (unqualified), platform eventlog
 
 **Cursor**:
-The highest local eventlog id a replica has applied. Held in memory only; never persisted, because a restart reloads full state instead.
+The highest local eventlog id a replica has applied. Held in memory only; never persisted, because a restart reloads full state instead. The initial sync's `after` is the repository listing's cursor, which is opaque and persisted, and is always called the listing cursor.
 _Avoid_: offset, position, watermark
 
 **Position**:
@@ -87,8 +87,12 @@ A `core/person`, `core/place` or `core/organisation` document in the repository,
 _Avoid_: known entity, tag, concept
 
 **Entity sync**:
-The single-leader background job that mirrors the repository's entities into the `entity` table: today the follower of the repository eventlog, which acts on `usable` status events and `delete_document` for the three entity types and fetches exactly the published version. Its changes reach every replica through the local eventlog. Distinct from a drain, which applies the local eventlog to a replica's memory.
+The single-leader background job that mirrors the repository's entities into the `entity` table: the initial sync once, then the follower of the repository eventlog, which acts on `usable` status events and `delete_document` for the three entity types and fetches exactly the published version. Its changes reach every replica through the local eventlog. Distinct from a drain, which applies the local eventlog to a replica's memory.
 _Avoid_: import, replication, entity drain
+
+**Initial sync**:
+The entity sync's one-off pass over the repository's document listing, which loads every usable entity before the follower starts and ends with one reload event per language. Its progress, the listing's own opaque cursor, is stored in `sync_state` under `entity-initial-sync`; it runs again only when an operator deletes that row. Distinct from a preload, which reads this service's own tables, and from a reload event, which the admin UI's resync sends and which never reads the repository.
+_Avoid_: bootstrap, backfill, resync
 
 **Entity name**:
 One string an entity is known by: its title, or the title of one of its `core/alias` blocks. Matched with its exact casing only, so "Sten" is a name and "sten" is not. A name may belong to more than one entity, and a name with more words than a phrase is stored but never matched as a unit.

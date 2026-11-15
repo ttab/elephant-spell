@@ -145,6 +145,7 @@ type EntitySyncMetrics struct {
 	events    *prometheus.CounterVec
 	eventTime prometheus.Gauge
 	pollTime  prometheus.Gauge
+	initial   *prometheus.CounterVec
 }
 
 func newEntitySyncMetrics(reg prometheus.Registerer) (*EntitySyncMetrics, error) {
@@ -163,6 +164,19 @@ func newEntitySyncMetrics(reg prometheus.Registerer) (*EntitySyncMetrics, error)
 			" redaktionen unit: the sync then runs cleanly and mirrors" +
 			" nothing.",
 	}, []string{labelType, labelEvent, labelOutcome})
+
+	h.CounterVec(&m.initial, prometheus.CounterOpts{
+		Name: "spell_initial_entity_sync_entities_total",
+		Help: "Entity documents the initial entity sync read from the" +
+			" repository's document listing, by document type and what" +
+			" it did with them: upserted or invalid. It only moves while" +
+			" the initial sync runs, on the replica holding the" +
+			" entity-sync lock, and the follower does not start until" +
+			" the sync is done; a rate that stops before the" +
+			" \"completed the initial entity sync\" log line means it" +
+			" is stuck. Invalid documents have no title or a bad uuid" +
+			" and are skipped.",
+	}, []string{labelType, labelOutcome})
 
 	h.Gauge(&m.eventTime, prometheus.GaugeOpts{
 		Name: "spell_entity_sync_event_timestamp_seconds",
@@ -252,6 +266,15 @@ func (m *EntitySyncMetrics) handled(
 	}
 
 	m.eventTime.Set(float64(ts.Unix()))
+}
+
+// initialSynced records an entity document the initial sync read.
+func (m *EntitySyncMetrics) initialSynced(docType, outcome string) {
+	if m == nil {
+		return
+	}
+
+	m.initial.WithLabelValues(docTypeLabel(docType), outcome).Inc()
 }
 
 // hunspellCollector reports the state of each language's hunspell handle

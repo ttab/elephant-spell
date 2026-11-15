@@ -162,7 +162,42 @@ A fetch refused with `permission_denied` is logged and skipped, and `not_found` 
 
 The field extraction is `entityFromDocument`, and it is the one place a document becomes an entity: names from the title and the `core/alias` titles, trimmed and deduplicated in their own casing; the description from a person's `core/person` meta block `data.title`, then the short `core/definition`, then the long one, and for a place or organisation from the two definitions alone; and the language lowercased. A document with no title is logged and skipped.
 
-**A first run starts at the repository eventlog's tail.** With no stored position the sync records the newest event id and follows from there, so the history before it is not replayed and an entity reaches the table only when it is next published. There is no initial sync yet; see [Pending work](#pending-work).
+**The follower never replays the repository eventlog's history.** Before it starts, the initial sync has pinned it to the tail and loaded everything published before that from the repository's document listing.
+
+#### The initial sync
+
+**Run once, inside the same job and under the same lock, before the follower starts**, while the `entity-initial-sync` row in `sync_state` does not say `done`. It pages `Documents.ListDocuments` with one selector per entity type, `{type, status: "usable"}`, in the order person, place, organisation. The repository works through the selectors in order and fills each page across their boundaries, so it is one loop. Pages are asked for at 100 documents and can come back shorter, because the repository also caps a page by the size of its documents; only an empty `next` ends the listing.
+
+```
+  initialEntitySync, under the entity-sync job lock
+  ─────────────────────────────────────────────────
+  start   BEGIN  sync_state 'entity-eventlog'      := repository eventlog tail
+                 sync_state 'entity-initial-sync' := {listing, started: now()}
+          COMMIT
+  page    ListDocuments(after) ─▶ entityFromDocument
+          BEGIN  upsert rows, updated := now()   (no local eventlog events)
+                 sync_state 'entity-initial-sync'.after := next
+          COMMIT
+  last    BEGIN  upsert rows
+                 delete rows with updated < started
+                 recordEntityChanges: one '*' reload per language
+                 sync_state 'entity-initial-sync' := {done: true}
+          COMMIT
+```
+
+What the listing gives the sync, and why it is shaped this way:
+
+- **The published version.** The default version mode returns the version the `usable` head points at, the same version the follower fetches, so spell never holds a draft. An entity whose head is an unpublish, or that has never been published, is not listed, so every row the sync writes is `usable`.
+- **Whole documents.** The field extraction is `entityFromDocument`, the follower's.
+- **A pinned start.** Starting a run stores the repository eventlog's current tail as the follower's position, in the same transaction as the new progress, so whatever is published while the listing is paged is picked up by the follower afterwards. An entity published during the listing may be written twice, which is harmless.
+- **Progress per page.** The cursor is the listing's own opaque `next`, stored with the page's rows. A restart resumes from it and redoes at most one page; it does not pin the follower again.
+- **Starting over.** A cursor is only valid for the request it came from. A stored cursor that belongs to another listing (the `listing` field records the selectors) starts the run from scratch, and so does one the repository refuses with `invalid_argument`, at most once per run.
+- **A reload, not per-entity events.** Pages write their rows without local eventlog events. The last page's transaction records one `kind='entity'`, `entry='*'` event per language that has entities or lost some, and every replica rebuilds those languages from the table. See [entity events](#entity-events).
+- **A sweep.** Every row a run writes is stamped with the database's clock, which is after the run's `started`. The rows still older than it once the listing is exhausted are entities the repository no longer lists as usable, deleted or unpublished while nothing was following, and the last transaction deletes them. On a first run there is nothing to sweep; on a re-run it is what repairs a table that drifted. The database's clock is used throughout so that no replica's clock is compared with another's.
+
+A document the extraction refuses is logged and counted, not fatal. A listing call that fails any other way fails the run, which `joblock.Run` retries from the stored cursor.
+
+**Only an operator re-runs it**, by deleting the `entity-initial-sync` row; see [ops.md](ops.md#re-running-the-initial-entity-sync). It is the heavy operation the admin UI's resync deliberately does not offer.
 
 #### Supervision
 
@@ -347,7 +382,7 @@ An unauthenticated or unparseable token is answered `unauthenticated` (401). `pe
 | `rule` | Pattern rules, keyed by a sequential id, with `language` indexed. `level` and `status` share the entry table's enums. |
 | `eventlog` | The local eventlog. `(language, entry, deleted, kind)`; no payload. `kind` routes an event to the word store, the rule store or the entity index — rules used to live on the entry row, and [ADR-0003](adr/0003-rules-live-in-their-own-table.md) says what that cost. |
 | `entity` | Entities mirrored from the repository, keyed by uuid, with `language` indexed. `names` is an array holding the title and the alias titles. Only `usable` rows are loaded; an unpublished entity keeps its row with `usable` false. |
-| `sync_state` | Named jsonb state for background followers. `entity-eventlog` holds the entity sync's repository eventlog position, `{"position": N, "caught_up": bool}`. |
+| `sync_state` | Named jsonb state for background followers. `entity-eventlog` holds the entity sync's repository eventlog position, `{"position": N, "caught_up": bool}`; `entity-initial-sync` the initial sync's progress, `{"done": bool, "listing", "after", "started"}`. |
 | `job_lock` | The `eventlog-prune` and `entity-sync` locks. |
 | `schema_version` | tern's migration state. |
 
@@ -358,7 +393,5 @@ Queries are compiled by sqlc from `postgres/queries.sql`. `postgres/entry.go` is
 ## Pending work
 
 **Few metrics of its own.** The service's own collectors are the hunspell handle pools (`spell_hunspell_*`), the ignored accepted phrases and the entity index (`spell_entities_loaded`, `spell_entity_names_too_long`), the entity sync (`spell_entity_sync_*`), beside the pool statistics and the repository client instrumentation `main` wires up: everything else on `/metrics` comes from elephantine, koonkie's follower position, the job lock, the FanOut recovery tracker and the Go runtime. There is no counter of spellchecks by language, no gauge of entries or rules loaded per replica, and no measure of local eventlog lag — so "is this replica's dictionary current?" is not answerable from monitoring, only from the logs. See [observability.md](observability.md#what-is-missing).
-
-**No initial entity sync.** The follower mirrors entities as they are published from the moment it first runs, and nothing loads the ones published before that. The pass over the repository's document listing belongs at the top of `runEntitySync`, before the follower starts, and it can keep the stored position: a first run has already pinned it to the tail it started from.
 
 **Readiness covers startup only.** The `custom_dictionary` check keeps a replica out of service until its first preload and drain are done, but once set it stays set: a replica whose `entry_updater` later fails to drain keeps taking traffic with a stale dictionary.

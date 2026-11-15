@@ -54,6 +54,61 @@ func syncStarted(t *testing.T, stack *integration.Stack) bool {
 	return n > 0
 }
 
+// initialSyncDone reports whether the initial entity sync has completed.
+func initialSyncDone(t *testing.T, stack *integration.Stack) bool {
+	t.Helper()
+
+	var n int
+
+	err := stack.Pool.QueryRow(t.Context(),
+		`SELECT count(*) FROM sync_state
+		 WHERE name = $1 AND (data->>'done')::boolean`,
+		internal.SyncStateEntityInitialSync,
+	).Scan(&n)
+	if err != nil {
+		t.Fatalf("read the initial entity sync state: %v", err)
+	}
+
+	return n > 0
+}
+
+// TestInitialEntitySync starts a replica against a repository that already
+// has a published entity, and checks that the initial sync's listing and
+// reload event bring it to a check over the wire.
+func TestInitialEntitySync(t *testing.T) {
+	repo := integration.NewFakeRepository()
+
+	place := uuid.New()
+
+	repo.Store(&newsdoc.Document{
+		Uuid:     place.String(),
+		Type:     internal.TypePlace,
+		Title:    "Glorbsund",
+		Language: "sv-se",
+	}, 3)
+
+	stack := integration.NewStack(t, integration.WithRepository(repo))
+
+	const text = "Vi åkte till Glorbsund i somras."
+
+	var e *spellapi.MisspelledEntry
+
+	integration.WaitFor(t, "the listed entity", func() bool {
+		e = entityCorrection(t, stack, text)
+
+		return e != nil
+	})
+
+	if e.Text != "Glorbsund" || len(e.Suggestions) != 1 ||
+		e.Suggestions[0].Uuid != place.String() {
+		t.Fatalf("entity correction = %+v", e)
+	}
+
+	if !initialSyncDone(t, stack) {
+		t.Error("the entity is recognised but the initial sync is not done")
+	}
+}
+
 // TestEntitySync publishes an entity in the repository and checks that it
 // reaches a check over the wire: through the follower, the entity table, the
 // local eventlog and the replica's entity index. A delete takes it out again.
@@ -63,8 +118,8 @@ func TestEntitySync(t *testing.T) {
 
 	const text = "Det sa Zlorp Blargson i går."
 
-	integration.WaitFor(t, "the entity sync to start", func() bool {
-		return syncStarted(t, stack)
+	integration.WaitFor(t, "the initial entity sync", func() bool {
+		return initialSyncDone(t, stack)
 	})
 
 	if e := entityCorrection(t, stack, text); e != nil {

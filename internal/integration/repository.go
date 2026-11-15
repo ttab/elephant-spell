@@ -12,36 +12,45 @@ import (
 )
 
 // FakeRepository stands in for the repository at the generated client
-// interface: an eventlog the entity sync follows and the document versions
-// it fetches. Methods the sync must not call panic through the nil embedded
+// interface: an eventlog the entity sync follows, the document versions it
+// fetches and the listing of published documents the initial entity sync
+// pages. Methods the sync must not call panic through the nil embedded
 // interface.
 type FakeRepository struct {
 	repository.Documents
 
-	m    sync.Mutex
-	log  []*repository.EventlogItem
-	docs map[string]map[int64]*newsdoc.Document
+	m     sync.Mutex
+	log   []*repository.EventlogItem
+	docs  map[string]map[int64]*newsdoc.Document
+	heads map[string]int64
 }
 
 // NewFakeRepository returns an empty repository.
 func NewFakeRepository() *FakeRepository {
 	return &FakeRepository{
-		docs: make(map[string]map[int64]*newsdoc.Document),
+		docs:  make(map[string]map[int64]*newsdoc.Document),
+		heads: make(map[string]int64),
 	}
 }
 
-// Publish stores a document version and appends the usable status event that
-// points at it, returning the event id.
-func (r *FakeRepository) Publish(doc *newsdoc.Document, version int64) int64 {
+// Store stores a document version and points its usable status head at it,
+// without an event: a document published before the entity sync first runs.
+func (r *FakeRepository) Store(doc *newsdoc.Document, version int64) {
 	r.m.Lock()
+	defer r.m.Unlock()
 
 	if r.docs[doc.Uuid] == nil {
 		r.docs[doc.Uuid] = make(map[int64]*newsdoc.Document)
 	}
 
 	r.docs[doc.Uuid][version] = doc
+	r.heads[doc.Uuid] = version
+}
 
-	r.m.Unlock()
+// Publish stores a document version and appends the usable status event that
+// points at it, returning the event id.
+func (r *FakeRepository) Publish(doc *newsdoc.Document, version int64) int64 {
+	r.Store(doc, version)
 
 	return r.Append(&repository.EventlogItem{
 		Event:   "status",
@@ -133,4 +142,39 @@ func (r *FakeRepository) Get(
 		Document: doc,
 		Version:  req.Version,
 	}, nil
+}
+
+// ListDocuments implements repository.Documents in one page: every document
+// of each selector's type whose usable head points at a version.
+func (r *FakeRepository) ListDocuments(
+	_ context.Context, req *repository.ListDocumentsRequest,
+) (*repository.ListDocumentsResponse, error) {
+	r.m.Lock()
+	defer r.m.Unlock()
+
+	if req.After != "" {
+		return nil, fmt.Errorf("list documents: %w",
+			twirp.InvalidArgumentError("after", "unknown cursor"))
+	}
+
+	var res repository.ListDocumentsResponse
+
+	for i, sel := range req.Selectors {
+		for id, v := range r.heads {
+			doc := r.docs[id][v]
+			if v < 1 || doc.Type != sel.Type {
+				continue
+			}
+
+			res.Items = append(res.Items, &repository.ListDocumentsItem{
+				Uuid:     id,
+				Type:     doc.Type,
+				Version:  v,
+				Selector: int64(i),
+				Document: doc,
+			})
+		}
+	}
+
+	return &res, nil
 }

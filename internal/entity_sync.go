@@ -310,24 +310,28 @@ func (a *Application) entitySyncMetrics() *EntitySyncMetrics {
 // runEntitySync mirrors the repository's entities into the entity table
 // until the context is cancelled or something fails.
 func (a *Application) runEntitySync(ctx context.Context) error {
+	// The initial sync over the repository's document listing runs first,
+	// while the entity-initial-sync row says it has not completed. A run
+	// that starts from scratch pins the follower to the repository
+	// eventlog's tail before it lists anything, so nothing published while
+	// the listing is paged is missed.
+	err := a.maybeInitialEntitySync(ctx)
+	if err != nil {
+		return fmt.Errorf("run the initial entity sync: %w", err)
+	}
+
 	state, err := a.entitySyncStart(ctx)
 	if err != nil {
 		return err
 	}
 
-	// The initial sync over the repository's document listing runs here,
-	// before the follower starts, while the entity-initial-sync row says
-	// it has not completed. entitySyncStart has already pinned the
-	// follower to the repository eventlog's tail on a first run, so
-	// nothing published while the listing is paged is missed.
-
 	return a.followEntityEventlog(ctx, state)
 }
 
-// entitySyncStart reads the follower's stored position. On the first run,
-// with nothing stored, it starts the follower at the repository eventlog's
-// current tail and stores that, so that the history before it is left to the
-// initial sync rather than replayed.
+// entitySyncStart reads the follower's stored position. With nothing stored,
+// which the initial sync normally prevents, it starts the follower at the
+// repository eventlog's current tail and stores that, so that the history
+// before it is left to the initial sync rather than replayed.
 func (a *Application) entitySyncStart(
 	ctx context.Context,
 ) (EntityEventlogState, error) {

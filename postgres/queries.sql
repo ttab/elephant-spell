@@ -253,6 +253,23 @@ RETURNING language;
 DELETE FROM entity WHERE uuid = @uuid
 RETURNING language;
 
+-- DatabaseNow returns the database's clock, the start of the current
+-- transaction. The initial entity sync stamps its rows with it and sweeps by
+-- it, so that no replica's own clock is compared with another's.
+-- name: DatabaseNow :one
+SELECT now()::timestamptz;
+
+-- RemoveEntitiesNotUpdatedSince deletes every entity row written before a
+-- point in time and returns the language of each, the sweep that ends an
+-- initial entity sync: whatever the listing did not write again is no longer
+-- a usable entity in the repository.
+-- name: RemoveEntitiesNotUpdatedSince :many
+DELETE FROM entity WHERE updated < @since
+RETURNING language;
+
+-- name: ListEntityLanguages :many
+SELECT DISTINCT language FROM entity ORDER BY language;
+
 -- name: GetSyncState :one
 SELECT data FROM sync_state WHERE name = @name;
 

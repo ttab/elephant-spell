@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -24,8 +25,9 @@ import (
 )
 
 // fakeDocuments is the repository at the generated client interface: an
-// eventlog to follow and documents by uuid and version. Anything else the
-// interface has panics, as the sync must not call it.
+// eventlog to follow, documents by uuid and version, and a listing of the
+// documents by their usable status head. Anything else the interface has
+// panics, as the sync must not call it.
 type fakeDocuments struct {
 	repository.Documents
 
@@ -34,27 +36,64 @@ type fakeDocuments struct {
 	docs map[string]map[int64]*newsdoc.Document
 	errs map[string]error
 	gets []*repository.GetDocumentRequest
+
+	// heads is the usable status head of each document, -1 for an
+	// unpublish.
+	heads map[string]int64
+	// lists are the listing requests, in order.
+	lists []*repository.ListDocumentsRequest
+	// pageCap cuts listing pages short of the requested limit, as the
+	// repository's cap on the size of a page does. Zero leaves them.
+	pageCap int
+	// listFailAfter fails every listing call after this many have
+	// succeeded, with listErr. Negative never fails.
+	listFailAfter int
+	listErr       error
 }
 
 func newFakeDocuments() *fakeDocuments {
 	return &fakeDocuments{
-		docs: make(map[string]map[int64]*newsdoc.Document),
-		errs: make(map[string]error),
+		docs:          make(map[string]map[int64]*newsdoc.Document),
+		errs:          make(map[string]error),
+		heads:         make(map[string]int64),
+		listFailAfter: -1,
 	}
 }
 
-// publish stores a document version and appends the usable status event
-// that points at it.
-func (f *fakeDocuments) publish(doc *newsdoc.Document, version int64) int64 {
+// store stores a document version without an event, and points its usable
+// head at it.
+func (f *fakeDocuments) store(doc *newsdoc.Document, version int64) {
 	f.m.Lock()
+	defer f.m.Unlock()
 
 	if f.docs[doc.Uuid] == nil {
 		f.docs[doc.Uuid] = make(map[int64]*newsdoc.Document)
 	}
 
 	f.docs[doc.Uuid][version] = doc
+	f.heads[doc.Uuid] = version
+}
 
-	f.m.Unlock()
+// setHead points a document's usable head at a version, -1 to unpublish.
+func (f *fakeDocuments) setHead(id uuid.UUID, version int64) {
+	f.m.Lock()
+	defer f.m.Unlock()
+
+	f.heads[id.String()] = version
+}
+
+// listCalls returns the listing requests made so far.
+func (f *fakeDocuments) listCalls() []*repository.ListDocumentsRequest {
+	f.m.Lock()
+	defer f.m.Unlock()
+
+	return slices.Clone(f.lists)
+}
+
+// publish stores a document version and appends the usable status event
+// that points at it.
+func (f *fakeDocuments) publish(doc *newsdoc.Document, version int64) int64 {
+	f.store(doc, version)
 
 	return f.append(&repository.EventlogItem{
 		Event:   eventStatus,
@@ -176,6 +215,99 @@ func (f *fakeDocuments) Get(
 		Document: doc,
 		Version:  req.Version,
 	}, nil
+}
+
+// ListDocuments lists, selector by selector, the documents of the
+// selector's type whose usable head points at a version, in uuid order, with
+// the version the head points at. The cursor is "<selector>/<last uuid>";
+// anything else is refused the way the repository refuses a cursor it does
+// not know.
+func (f *fakeDocuments) ListDocuments(
+	_ context.Context, req *repository.ListDocumentsRequest,
+) (*repository.ListDocumentsResponse, error) {
+	f.m.Lock()
+	defer f.m.Unlock()
+
+	f.lists = append(f.lists, req)
+
+	if f.listFailAfter >= 0 && len(f.lists) > f.listFailAfter {
+		return nil, f.listErr
+	}
+
+	var (
+		fromSel  int
+		fromUUID string
+	)
+
+	if req.After != "" {
+		sel, last, ok := strings.Cut(req.After, "/")
+		n, err := strconv.Atoi(sel)
+
+		if !ok || err != nil || n >= len(req.Selectors) {
+			return nil, twirp.InvalidArgumentError("after",
+				"the cursor doesn't match the selectors")
+		}
+
+		fromSel, fromUUID = n, last
+	}
+
+	limit := int(req.Limit)
+	if f.pageCap > 0 && f.pageCap < limit {
+		limit = f.pageCap
+	}
+
+	var res repository.ListDocumentsResponse
+
+	for si := fromSel; si < len(req.Selectors); si++ {
+		sel := req.Selectors[si]
+
+		if sel.Status != statusUsable || req.Version != repository.ListVersion_LIST_VERSION_SELECTED {
+			return nil, twirp.InvalidArgumentError("selectors",
+				"the fake only lists usable heads")
+		}
+
+		var ids []string
+
+		for id, v := range f.heads {
+			if v < 1 || f.docs[id][v].Type != sel.Type {
+				continue
+			}
+
+			if si == fromSel && id <= fromUUID {
+				continue
+			}
+
+			ids = append(ids, id)
+		}
+
+		slices.Sort(ids)
+
+		for _, id := range ids {
+			if len(res.Items) == limit {
+				var last string
+
+				if prev := res.Items[len(res.Items)-1]; prev.Selector == int64(si) {
+					last = prev.Uuid
+				}
+
+				res.Next = strconv.Itoa(si) + "/" + last
+
+				return &res, nil
+			}
+
+			v := f.heads[id]
+
+			res.Items = append(res.Items, &repository.ListDocumentsItem{
+				Uuid:     id,
+				Type:     sel.Type,
+				Version:  v,
+				Selector: int64(si),
+				Document: f.docs[id][v],
+			})
+		}
+	}
+
+	return &res, nil
 }
 
 // entityDoc builds an entity document.
@@ -653,9 +785,10 @@ func TestEntitySyncFetchFailure(t *testing.T) {
 }
 
 // TestEntitySyncFollow runs the sync against a repository eventlog: a first
-// run starts at the tail and leaves the history before it alone, published
-// entities reach the entity table, and a restart resumes from the stored
-// position rather than replaying it.
+// run lists what was published before it through the initial sync instead of
+// replaying the history, starts following at the tail, published entities
+// reach the entity table, and a restart resumes from the stored position
+// rather than replaying it or listing again.
 func TestEntitySyncFollow(t *testing.T) {
 	pool := robustnessDB(t)
 	docs := newFakeDocuments()
@@ -709,8 +842,10 @@ func TestEntitySyncFollow(t *testing.T) {
 	eltest.Must(t, err, "read the published entity")
 
 	_, err = app.q.GetEntity(t.Context(), before)
-	if !errors.Is(err, pgx.ErrNoRows) {
-		t.Errorf("the entity published before the start was mirrored: %v", err)
+	eltest.Must(t, err, "read the entity the initial sync listed")
+
+	if got := docs.fetches(before.String()); len(got) != 0 {
+		t.Errorf("the history before the start was replayed: fetches %v", got)
 	}
 
 	if got := testutil.ToFloat64(app.metrics.EntitySync.pollTime); got == 0 {
@@ -740,6 +875,10 @@ func TestEntitySyncFollow(t *testing.T) {
 
 	if got := docs.fetches(anna.String()); len(got) != 1 {
 		t.Errorf("the entity was fetched %d times, want once", len(got))
+	}
+
+	if got := len(docs.listCalls()); got != 1 {
+		t.Errorf("the repository was listed %d times, want once", got)
 	}
 }
 

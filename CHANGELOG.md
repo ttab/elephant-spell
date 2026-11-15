@@ -14,8 +14,8 @@ otherwise have been flagged, under `custom_only` too. So "Stockholm" now gets
 an entry, and an unknown name that used to arrive as `LEVEL_ERROR` per word
 arrives as one `LEVEL_ENTITY` entry. A client must handle the new level and
 must not render it as an error; there is no flag that restores the old
-behaviour. It takes effect for each entity as the entity sync mirrors it,
-which is when it is next published in the repository. See
+behaviour. It takes effect once the entity sync has mirrored the repository's
+entities, which its initial sync does on its first run. See
 [entity recognition](docs/architecture.md#entity-recognition).
 
 **Behaviour change (scope prefix and key-bound tokens):** `JWT_SCOPE_PREFIX`
@@ -97,9 +97,14 @@ new `spell_hunspell_*` metrics.
 **Behaviour change (entity sync):** with `REPOSITORY_ENDPOINT` set, one
 replica at a time, under the new `entity-sync` job lock, follows the
 repository eventlog and mirrors every published person, place and
-organisation into the `entity` table. It starts at the repository eventlog's
-tail, so entities published before its first run arrive only when they are
-next published. A failing sync backs off and retries while the replica keeps
+organisation into the `entity` table. Its first run is an initial sync that
+lists every published entity through `Documents.ListDocuments` before the
+follower starts, so the repository must run elephant-repository v1.11.0 or
+later, the first to serve it; until
+the initial sync completes, nothing new is mirrored. An operator re-runs it by
+deleting the `entity-initial-sync` row in `sync_state`, see
+[re-running the initial entity sync](docs/ops.md#re-running-the-initial-entity-sync).
+A failing sync backs off and retries while the replica keeps
 serving, and ends the process after half an hour of failures. Alert on
 `spell_entity_sync_events_total{outcome="denied"}`: a service account the
 repository refuses makes the sync run cleanly and mirror nothing. See
@@ -171,7 +176,8 @@ Changes:
   entity sync, and the rest of the module graph to its latest versions.
 - New metrics for the entity sync: `spell_entity_sync_events_total{type,event,outcome}`,
   `spell_entity_sync_event_timestamp_seconds`,
-  `spell_entity_sync_poll_timestamp_seconds`, koonkie's
+  `spell_entity_sync_poll_timestamp_seconds`,
+  `spell_initial_entity_sync_entities_total{type,outcome}`, koonkie's
   `eventlog_follower_position{follower="entity_sync"}` and the repository
   client's `client_*{client="repository"}`. See
   [entity sync](docs/observability.md#entity-sync).

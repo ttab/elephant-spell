@@ -52,11 +52,11 @@ Exactly one replica holds the `eventlog-prune` job lock at a time. That is the o
 |---|---|---|
 | PostgreSQL (direct, `CONN_STRING`) | `LISTEN/NOTIFY`, the eventlog, all reads and writes | The service will not start. Once running, a lost connection stops dictionary updates; the serving half keeps answering from memory until the process exits. |
 | PgBouncer (`BOUNCER_CONN_STRING`) | General queries, optionally | Nothing — queries fall back to the direct pool. It is an optimisation, not a requirement. |
-| OIDC provider | The web UI's login, and token validation for RPCs | The UI cannot log anyone in. **The service will not start**: `oidc-provider`, `client-id`, `client-secret` and `callback-url` are all required flags and provider discovery runs during startup. |
-| `COOKIE_KEY_*` | Sealing the session cookie | **The service will not start.** howdah has no unsealed-cookie mode. |
+| OIDC provider | Token validation for RPCs (`OIDC_CONFIG`), and the web UI's login (`UI_OIDC_PROVIDER`) | **The service will not start.** The RPC token keys are fetched at startup, and so is the UI's provider discovery when the UI is on. |
+| `COOKIE_KEY_*` | Sealing the UI's session cookie | With the UI on, **the service will not start.** howdah has no unsealed-cookie mode. With `UI_OIDC_PROVIDER` unset no key is needed. |
 | Writable temp space | Unpacking a hunspell dictionary for each handle loaded, at startup and under load | The service will not start. Later, the language keeps the handles it has; see `spell_hunspell_handle_create_failures_total`. |
 
-**Truly required: Postgres, the OIDC provider, at least one cookie key, and somewhere to write a temp directory.** Everything else degrades rather than blocks.
+**Truly required: Postgres, the OIDC provider, and somewhere to write a temp directory; with the UI on, at least one cookie key as well.** Everything else degrades rather than blocks.
 
 ## Endpoints and ports
 
@@ -144,8 +144,8 @@ No database access is on this path. **A spellcheck is served entirely from memor
 ## Bootstrap order
 
 1. **Migrations, before the deploy.** `go run ./cmd/setup db migrate` in elephant-platform. The service never migrates itself, and a replica whose preload finds a table missing exits: `preload entities: list entities: …` is `schema/009_entity.sql` not having run.
-2. **`COOKIE_KEY_1` in the environment.** Without it the process exits at startup. If this is a first deploy of a version on howdah v0.5.0 or later, provision it *before* rolling, not after the first pod fails.
-3. **The OIDC client must exist** and `callback-url` must be registered as a redirect URI for it. Provider discovery happens during startup, so a wrong `oidc-provider` is a startup failure rather than a login failure.
+2. **`COOKIE_KEY_1` in the environment**, when the UI is on. Without it the process exits at startup. If this is a first deploy of a version on howdah v0.5.0 or later, provision it *before* rolling, not after the first pod fails.
+3. **Both clients must exist.** The UI's browser client (`UI_CLIENT_ID`, `spell-ui`) with `UI_CALLBACK_URL` registered as a redirect URI, and the service account (`CLIENT_ID`, `spell`); see [Security](#security). Provider discovery for the UI happens during startup, so a wrong `UI_OIDC_PROVIDER` is a startup failure rather than a login failure.
 4. **Then the replicas.** Each preloads the full dictionary and only reports ready on `/health/ready` once it has; see [A replica does not become ready](#a-replica-does-not-become-ready).
 
 Out of order, the common one is (2): a rollout where every pod crashloops on `no cookie keys configured, expected at least one COOKIE_KEY_* environment variable`.
@@ -176,7 +176,9 @@ Out of order, the common one is (2): a rollout where every pod crashloops on `no
 |---|---|
 | `no cookie keys configured…` | `COOKIE_KEY_1` is missing. |
 | `read cookie keyring: …` | A key is malformed — the format is `<RFC 3339>_<base64 of 32 bytes>`. |
-| `create OIDC provider` | `oidc-provider` is wrong or the provider is unreachable. |
+| `create OIDC provider` | `UI_OIDC_PROVIDER` is wrong or the provider is unreachable. |
+| `configure the web UI: …` | `UI_OIDC_PROVIDER` is set and `UI_CLIENT_ID`, `UI_CLIENT_SECRET` or `UI_CALLBACK_URL` is not. |
+| `configure the entity sync: …` | `REPOSITORY_ENDPOINT` is not an http or https URL, or it is set without `CLIENT_ID` and `CLIENT_SECRET`. |
 | `create database pools: create main pool: …` | The pool queries run on can't connect: `BOUNCER_CONN_STRING` is wrong or the bouncer is down when one is set, otherwise `CONN_STRING` is wrong or Postgres is down. |
 | `create database pools: create pubsub pool: …` | Only with a bouncer: `CONN_STRING` is wrong or Postgres is down. |
 | `create dictionary directory` | No writable temp space. |
@@ -232,13 +234,17 @@ The `custom_dictionary` check is required: it passes once the `entry_updater` ha
 
 **Inbound.** Every RPC requires a valid token; there is no anonymous surface. `spell_write` gates every mutation of a dictionary entry or rule. Reads and spellchecks need only a valid token.
 
-**The web UI** authenticates through OIDC and calls the service's own RPC implementations in-process, bridging the browser session into the `AuthInfo` the handlers check. The scope check is the same one the RPCs use, so the UI cannot write something an RPC caller could not.
+**Two clients, and they are not interchangeable.** The service account, `CLIENT_ID`/`CLIENT_SECRET` (`spell` in the realm; keycloak-configuration keeps its secret at `elephant/spell`), is for reads the service makes on its own behalf; nothing makes one yet, and the entity sync will use it to read the repository eventlog and the entity documents. Its scope list, `eventlog_read` and `doc_read`, is what bounds it: it never gets `doc_write`, since spell writes nothing back. It is in the `redaktionen` unit because the repository evaluates document ACLs against unit membership; without it every entity read is refused.
+
+The web UI's browser client, `UI_CLIENT_ID`/`UI_CLIENT_SECRET` (`spell-ui`, secret at `elephant/spell-ui`), is used only for the login's authorization code flow, with `openid`, `profile`, `email` and `spell_write`. Before v1.8.0 `CLIENT_ID` held the browser client, and a deployment that still sets it that way gives the future sync the wrong account.
+
+**The web UI** is optional: it is served only when `UI_OIDC_PROVIDER` is set, and a warning at startup names `OIDC_PROVIDER`, `OIDC_ISSUER` or `CALLBACK_URL` if they are still set from before the rename. It authenticates through OIDC and calls the service's own RPC implementations in-process, bridging the browser session into the `AuthInfo` the handlers check. The scope check is the same one the RPCs use, so the UI cannot write something an RPC caller could not.
 
 **Cross-site writes to UI routes are refused** and UI pages cannot be framed; both come from howdah's `PageMux` and neither is configurable. A route that must accept a cross-origin post belongs on the bare mux instead.
 
-**Outbound.** The service makes no upstream calls on behalf of a caller. The only outbound traffic is to the OIDC provider, for discovery at startup and for the token exchange during a login — both on its own behalf, neither influenced by a caller.
+**Outbound.** The service makes no upstream calls on behalf of a caller. The only outbound traffic is to the OIDC provider, for discovery at startup and for the token exchange during a login — both on its own behalf, neither influenced by a caller. `REPOSITORY_ENDPOINT` is validated but not called yet.
 
-**Secrets:** `CLIENT_SECRET`, `COOKIE_KEY_*`, and the database connection strings. All come from the environment, via elephant-platform.
+**Secrets:** `CLIENT_SECRET` (the service account), `UI_CLIENT_SECRET` (the UI's browser client), `COOKIE_KEY_*`, and the database connection strings. All come from the environment, via elephant-platform.
 
 **Not a write path:** `Check/Text` and `Check/Suggestions` touch no table and hold no lock.
 

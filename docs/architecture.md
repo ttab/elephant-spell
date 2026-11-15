@@ -246,7 +246,7 @@ Rules are keyed by a generated sequential id, not by name. The name is a non-uni
 
 ## The web UI
 
-Built on [howdah](https://github.com/ttab/howdah): OIDC login, a `PageMux` for the UI routes, and the service's own RPC implementations called in-process rather than over the wire. `bridgeServiceAuth` turns the browser session into the `AuthInfo` the RPC handlers expect.
+Optional: it is mounted only when `UI_OIDC_PROVIDER` is set, and then logs in with its own browser client (`UI_CLIENT_ID`), never with the service account in `CLIENT_ID`. Without it the RPC surface serves alone. Built on [howdah](https://github.com/ttab/howdah): OIDC login, a `PageMux` for the UI routes, and the service's own RPC implementations called in-process rather than over the wire. `bridgeServiceAuth` turns the browser session into the `AuthInfo` the RPC handlers expect.
 
 The sections are Dictionaries, Rules, Moderation, Spellcheck (a scratch pad for trying text against the current state) and Documentation.
 
@@ -254,7 +254,7 @@ The sections are Dictionaries, Rules, Moderation, Spellcheck (a scratch pad for 
 
 ### Sessions are sealed, and that needs a key
 
-howdah has no mode that writes an OAuth2 refresh token to the browser in the clear. The session cookie is sealed with AES-256-GCM under a keyring read from `COOKIE_KEY_*` at startup, and **the service refuses to start without at least one currently usable key**. See the README's [Cookie keys](../README.md#cookie-keys) for the format and the rollover.
+howdah has no mode that writes an OAuth2 refresh token to the browser in the clear. The session cookie is sealed with AES-256-GCM under a keyring read from `COOKIE_KEY_*` at startup, and **with the UI on, the service refuses to start without at least one currently usable key**. See the README's [Cookie keys](../README.md#cookie-keys) for the format and the rollover.
 
 ### The guide is served out of `docs/guide/`
 

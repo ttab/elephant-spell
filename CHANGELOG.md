@@ -63,6 +63,23 @@ is skipped with the same warning when it is loaded, and stops matching until
 it is split or `MAX_EXPANSIONS` is raised. See
 [phrase matching](docs/architecture.md#phrase-matching).
 
+**Breaking (clients and configuration):** `CLIENT_ID` and `CLIENT_SECRET`
+now hold a new service account, `spell`, for the service's own reads of the
+repository; the web UI's browser client moves to `UI_CLIENT_ID`,
+`UI_CLIENT_SECRET`, `UI_OIDC_PROVIDER`, `UI_OIDC_ISSUER` and `UI_CALLBACK_URL`
+(were `CLIENT_ID`, `CLIENT_SECRET`, `OIDC_PROVIDER`, `OIDC_ISSUER`,
+`CALLBACK_URL`), and the Vault secret `elephant/spell` changes meaning with it.
+The UI is now optional: with `UI_OIDC_PROVIDER` unset it is not served and no
+`COOKIE_KEY_*` is needed. `REPOSITORY_ENDPOINT` and `NO_ENTITY_SYNC` are new
+and only validated for now. Deploy in this order: (1) in
+keycloak-configuration, rename the `spell` client to `spell-ui` and add the
+`spell` service account, and write both secrets to Vault (`elephant/spell-ui`
+for the UI client, `elephant/spell` for the service account); (2) move the
+deployment to the new variable names and set `REPOSITORY_ENDPOINT`; (3)
+deploy. Out of order, the UI silently stays off and `CLIENT_ID` is the wrong
+account. See [Configuration](README.md#configuration) and
+[Security](docs/ops.md#security).
+
 **Behaviour change (hunspell memory grows under load):** each language now
 loads up to `HUNSPELL_HANDLES` (`--hunspell-handles`, default 4) hunspell
 handles, so that checks run hunspell in parallel instead of one at a time. A

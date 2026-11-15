@@ -118,6 +118,8 @@ _Avoid_: protocol, transport, mount (for the protocol; a mount is the registrati
 
 **`accepted` names two unrelated things.** An `accepted` entry or rule has passed moderation and is stored; an accepted phrase is a string a client sends with one `Text` request so that it is not reported, and nothing about it is stored. Say "accepted phrase" for the second.
 
+**`CLIENT_ID` is the service account, not the web UI's login.** Until v1.8.0 it held the UI's browser client; it now holds the client the service uses for its own reads, and the browser client is `UI_CLIENT_ID`. Say "service account" and "UI client", never just "the client".
+
 **`scope` is an OAuth2 scope in the ordinary sense** — `spell_write` — and carries none of the platform's document-permission machinery.
 
 ## Known exceptions

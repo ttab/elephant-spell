@@ -49,10 +49,30 @@ func main() {
 		os.Exit(1)
 	}
 
+	runCmd := newRunCommand(runSpell)
+
+	app := cli.Command{
+		Name:  "spell",
+		Usage: "The Elephant spelling service",
+		Commands: []*cli.Command{
+			runCmd,
+		},
+	}
+
+	if err := app.Run(context.Background(), os.Args); err != nil {
+		slog.Error("failed to run application",
+			elephantine.LogKeyError, err)
+		os.Exit(1)
+	}
+}
+
+// newRunCommand builds the run command with every flag it reads, so that
+// tests parse the same flag set the service does.
+func newRunCommand(action cli.ActionFunc) *cli.Command {
 	runCmd := cli.Command{
 		Name:        "run",
 		Description: "Runs the spelling server",
-		Action:      runSpell,
+		Action:      action,
 		Flags: []cli.Flag{
 			&cli.StringFlag{
 				Name:    "addr",
@@ -150,33 +170,6 @@ func main() {
 				Value:   7 * time.Minute,
 			},
 			&cli.StringFlag{
-				Name:     "oidc-provider",
-				Sources:  cli.EnvVars("OIDC_PROVIDER"),
-				Usage:    "OIDC provider URL for the dictionary management UI",
-				Required: true,
-			},
-			&cli.StringFlag{
-				Name:    "oidc-issuer",
-				Sources: cli.EnvVars("OIDC_ISSUER"),
-				Usage:   "OIDC issuer URL (optional, for validating tokens from a different issuer)",
-			},
-			&cli.StringFlag{
-				Name:     "client-id",
-				Sources:  cli.EnvVars("CLIENT_ID"),
-				Required: true,
-			},
-			&cli.StringFlag{
-				Name:     "client-secret",
-				Sources:  cli.EnvVars("CLIENT_SECRET"),
-				Required: true,
-			},
-			&cli.StringFlag{
-				Name:     "callback-url",
-				Sources:  cli.EnvVars("CALLBACK_URL"),
-				Value:    "http://localhost:1080/auth/callback",
-				Required: true,
-			},
-			&cli.StringFlag{
 				Name:    "default-language",
 				Sources: cli.EnvVars("DEFAULT_LANGUAGE"),
 				Usage:   "Language to redirect to from the root page",
@@ -191,21 +184,15 @@ func main() {
 		},
 	}
 
+	runCmd.Flags = append(runCmd.Flags, uiFlags()...)
+	runCmd.Flags = append(runCmd.Flags, entitySyncFlags()...)
+
+	// elephantine's flags include --client-id and --client-secret
+	// (CLIENT_ID, CLIENT_SECRET): the service account. Spell declares no
+	// flags of those names of its own; the UI's client is --ui-client-*.
 	runCmd.Flags = append(runCmd.Flags, elephantine.AuthenticationCLIFlags()...)
 
-	app := cli.Command{
-		Name:  "spell",
-		Usage: "The Elephant spelling service",
-		Commands: []*cli.Command{
-			&runCmd,
-		},
-	}
-
-	if err := app.Run(context.Background(), os.Args); err != nil {
-		slog.Error("failed to run application",
-			elephantine.LogKeyError, err)
-		os.Exit(1)
-	}
+	return &runCmd
 }
 
 func runSpell(ctx context.Context, c *cli.Command) error {
@@ -224,15 +211,44 @@ func runSpell(ctx context.Context, c *cli.Command) error {
 		maxExpansions     = c.Int("max-expansions")
 		pingInterval      = c.Duration("ping-interval")
 		pingGrace         = c.Duration("ping-grace")
-		oidcProviderURL   = c.String("oidc-provider")
-		oidcIssuer        = c.String("oidc-issuer")
-		clientID          = c.String("client-id")
-		clientSecret      = c.String("client-secret")
-		callbackURL       = c.String("callback-url")
 		defaultLanguage   = c.String("default-language")
 	)
 
 	logger := elephantine.SetUpLogger(logLevel, os.Stdout)
+
+	ui, err := uiConfigFromCLI(c)
+	if err != nil {
+		return fmt.Errorf("configure the web UI: %w", err)
+	}
+
+	entitySync, err := entitySyncConfigFromCLI(c)
+	if err != nil {
+		return fmt.Errorf("configure the entity sync: %w", err)
+	}
+
+	stale := staleUIEnv(os.LookupEnv)
+	if len(stale) > 0 {
+		logger.WarnContext(ctx,
+			"ignoring web UI variables from before the UI_* rename",
+			"variables", stale,
+			"see", "UI_OIDC_PROVIDER, UI_OIDC_ISSUER, UI_CALLBACK_URL")
+	}
+
+	if !ui.Enabled {
+		logger.InfoContext(ctx, "the web UI is off",
+			"reason", "--ui-oidc-provider (UI_OIDC_PROVIDER) is unset")
+	}
+
+	// Nothing runs the entity sync yet: the configuration is validated
+	// and reported so that a deployment can be put in its final shape
+	// ahead of the follower.
+	if entitySync.Enabled {
+		logger.InfoContext(ctx, "the entity sync is configured",
+			"repository_endpoint", entitySync.RepositoryEndpoint)
+	} else {
+		logger.InfoContext(ctx, "the entity sync is off",
+			"reason", entitySync.OffReason)
+	}
 
 	if hunspellHandles < 1 {
 		return fmt.Errorf("--hunspell-handles must be at least 1, got %d",
@@ -278,6 +294,9 @@ func runSpell(ctx context.Context, c *cli.Command) error {
 		"max_conns", dbMaxConns,
 		"separate_pubsub_pool", pools.PubSub != pools.Main)
 
+	// No scopes yet, so no token source: CLIENT_ID and CLIENT_SECRET are
+	// the service account, and nothing calls the repository with it until
+	// the entity sync lands.
 	auth, err := elephantine.AuthenticationConfigFromCLI(
 		ctx, c, nil)
 	if err != nil {
@@ -304,38 +323,11 @@ func runSpell(ctx context.Context, c *cli.Command) error {
 		InsecureCookies: c.Bool("insecure-cookies"),
 	}
 
-	// The keyring seals the session and post-login redirect cookies, and
-	// is read from COOKIE_KEY_* — howdah.DefaultCookieKeyPrefix — so that
-	// one secret naming convention holds across the fleet.
-	keyring, err := howdah.CookieKeyringFromEnv(
-		howdah.WithCookieKeyLogger(logger))
-	if err != nil {
-		return fmt.Errorf("read cookie keyring: %w", err)
-	}
-
-	params.CookieKeyring = keyring
-
-	provider, err := oidc.NewProvider(ctx, oidcProviderURL)
-	if err != nil {
-		return fmt.Errorf("create OIDC provider: %w", err)
-	}
-
-	verifierConfig := &oidc.Config{ClientID: clientID}
-
-	if oidcIssuer != "" {
-		verifierConfig.SkipIssuerCheck = true
-	}
-
-	verifier := provider.Verifier(verifierConfig)
-
-	params.OIDCProvider = provider
-	params.OIDCVerifier = verifier
-	params.OIDCConfig = &oauth2.Config{
-		ClientID:     clientID,
-		ClientSecret: clientSecret,
-		Endpoint:     provider.Endpoint(),
-		RedirectURL:  callbackURL,
-		Scopes:       []string{oidc.ScopeOpenID, "profile", "email", internal.ScopeSpellcheckWrite},
+	if ui.Enabled {
+		err := configureUI(ctx, logger, ui, &params)
+		if err != nil {
+			return err
+		}
 	}
 
 	params.Templates = mustSubFS(spell.TemplateFS, "templates")
@@ -364,4 +356,51 @@ func mustSubFS(f fs.FS, directory string) fs.FS {
 	}
 
 	return s
+}
+
+// configureUI sets up the web UI's login client and cookie keyring. It runs
+// only when the UI is on, so an RPC-only deployment needs neither an OIDC
+// client of its own nor a cookie key.
+func configureUI(
+	ctx context.Context, logger *slog.Logger, ui uiConfig,
+	params *internal.Parameters,
+) error {
+	// The keyring seals the session and post-login redirect cookies, and
+	// is read from COOKIE_KEY_* — howdah.DefaultCookieKeyPrefix — so that
+	// one secret naming convention holds across the fleet.
+	keyring, err := howdah.CookieKeyringFromEnv(
+		howdah.WithCookieKeyLogger(logger))
+	if err != nil {
+		return fmt.Errorf("read cookie keyring: %w", err)
+	}
+
+	params.CookieKeyring = keyring
+
+	provider, err := oidc.NewProvider(ctx, ui.ProviderURL)
+	if err != nil {
+		return fmt.Errorf("create OIDC provider: %w", err)
+	}
+
+	verifierConfig := &oidc.Config{ClientID: ui.ClientID}
+
+	if ui.Issuer != "" {
+		verifierConfig.SkipIssuerCheck = true
+	}
+
+	verifier := provider.Verifier(verifierConfig)
+
+	params.OIDCProvider = provider
+	params.OIDCVerifier = verifier
+	params.OIDCConfig = &oauth2.Config{
+		ClientID:     ui.ClientID,
+		ClientSecret: ui.ClientSecret,
+		Endpoint:     provider.Endpoint(),
+		RedirectURL:  ui.CallbackURL,
+		Scopes: []string{
+			oidc.ScopeOpenID, "profile", "email",
+			internal.ScopeSpellcheckWrite,
+		},
+	}
+
+	return nil
 }

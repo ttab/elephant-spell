@@ -100,18 +100,47 @@ All flags can also be set via environment variables.
 | `--max-expansions` | `MAX_EXPANSIONS` | `200` | Most strings an entry's common mistakes may expand to, all of its `{A\|B}` patterns together. Larger entries are refused on write and skipped on load |
 | `--log-level` | `LOG_LEVEL` | `debug` | Log level |
 | `--cors-host` | `CORS_HOSTS` | | CORS hosts (supports wildcards) |
-| `--oidc-provider` | `OIDC_PROVIDER` | | OIDC provider URL (required for web UI) |
-| `--client-id` | `CLIENT_ID` | | OIDC client ID |
-| `--client-secret` | `CLIENT_SECRET` | | OIDC client secret |
-| `--callback-url` | `CALLBACK_URL` | `http://localhost:1080/auth/callback` | OIDC callback URL |
+| `--oidc-config` | `OIDC_CONFIG` | | OIDC discovery URL the RPC tokens are validated against |
+| `--jwt-audience` | `JWT_AUDIENCE` | | `aud` the RPC tokens must carry |
+| `--jwt-scope-prefix` | `JWT_SCOPE_PREFIX` | | Prefix stripped from the start of each scope |
+| `--client-id` | `CLIENT_ID` | | The **service account**, for reading the repository |
+| `--client-secret` | `CLIENT_SECRET` | | The service account's secret |
+| `--repository-endpoint` | `REPOSITORY_ENDPOINT` | | The repository the entity sync reads from. The entity sync is off when unset |
+| `--no-entity-sync` | `NO_ENTITY_SYNC` | `false` | Leaves the entity sync off; everything else serves |
+
+`--client-id` and `--client-secret` come from elephantine and are the service
+account: the client the service uses for its own background reads of the
+repository. They are required when the entity sync is on, that is when
+`REPOSITORY_ENDPOINT` is set and `NO_ENTITY_SYNC` is not. Nothing reads the
+repository yet; the configuration is validated at startup so a deployment can
+be put in its final shape ahead of the sync.
+
+### Web UI configuration
+
+The web UI logs in with a browser client of its own, separate from the service
+account. `--ui-oidc-provider` is the master switch: unset, the UI is not
+served, none of the rest of this table applies, and no cookie key is needed.
+
+| Flag | Env var | Default | Description |
+|------|---------|---------|-------------|
+| `--ui-oidc-provider` | `UI_OIDC_PROVIDER` | | OIDC provider URL. Enables the UI |
+| `--ui-oidc-issuer` | `UI_OIDC_ISSUER` | | Set it to skip the issuer check, for a provider whose issuer differs from its discovery URL |
+| `--ui-client-id` | `UI_CLIENT_ID` | | The UI's browser login client, required with the UI on |
+| `--ui-client-secret` | `UI_CLIENT_SECRET` | | Its secret, required with the UI on |
+| `--ui-callback-url` | `UI_CALLBACK_URL` | `http://localhost:1080/auth/callback` | Redirect URI registered for the UI client; must match the port in `--addr` |
 | `--default-language` | `DEFAULT_LANGUAGE` | `sv-se` | Language to redirect to from the root page |
 | `--insecure-cookies` | `INSECURE_COOKIES` | `false` | Drop `Secure` from the session cookies, for serving the UI over plain HTTP locally |
-| | `COOKIE_KEY_1`, `COOKIE_KEY_2`, ... | | Cookie keyring, required. See [Cookie keys](#cookie-keys) |
+| | `COOKIE_KEY_1`, `COOKIE_KEY_2`, ... | | Cookie keyring, required with the UI on. See [Cookie keys](#cookie-keys) |
+
+The UI's variables were `OIDC_PROVIDER`, `OIDC_ISSUER`, `CLIENT_ID`,
+`CLIENT_SECRET` and `CALLBACK_URL` before v1.8.0. The service logs a warning
+when the first three are still set, since nothing reads them;
+`CLIENT_ID` and `CLIENT_SECRET` are still read, as the service account.
 
 ### Cookie keys
 
-The web UI's session cookie is sealed with AES-256-GCM, and the service will
-not start without at least one currently usable key. Each key is its own
+The web UI's session cookie is sealed with AES-256-GCM, and with the UI on the
+service will not start without at least one currently usable key. Each key is its own
 environment variable — `COOKIE_KEY_1`, `COOKIE_KEY_2` and so on — holding an
 RFC 3339 timestamp and the standard base64 of 32 random bytes, separated by an
 underscore:
@@ -440,7 +469,7 @@ spell-client upload-csv --file entries.csv --language sv-se
 
 ## Web UI
 
-The service includes a web UI for managing custom dictionary entries, available at the API server address (default `:1080`). It requires OIDC authentication and the `spell_write` scope for making changes.
+The service includes a web UI for managing custom dictionary entries, available at the API server address (default `:1080`). It is served only when `UI_OIDC_PROVIDER` is set (see [Web UI configuration](#web-ui-configuration)), and requires OIDC authentication and the `spell_write` scope for making changes.
 
 ## Supported languages
 
@@ -460,7 +489,7 @@ The included `Dockerfile` builds a minimal Debian image with the hunspell runtim
 
 ```bash
 docker build -t elephant-spell .
-docker run -e CONN_STRING=postgres://... -e OIDC_PROVIDER=... elephant-spell
+docker run -e CONN_STRING=postgres://... -e OIDC_CONFIG=... elephant-spell
 ```
 
 ## Pending work

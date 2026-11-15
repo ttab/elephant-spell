@@ -39,10 +39,31 @@ type Stack struct {
 	Rules        spellapi.Rules
 }
 
+// StackOption changes how NewStack configures the server.
+type StackOption func(o *stackOptions)
+
+type stackOptions struct {
+	noUI bool
+}
+
+// WithoutUI starts the server without the web UI, the way a deployment with
+// no UI_OIDC_PROVIDER runs: no login client and no cookie keyring.
+func WithoutUI() StackOption {
+	return func(o *stackOptions) {
+		o.noUI = true
+	}
+}
+
 // NewStack boots backing services, starts the real spell server, and waits for
 // it to accept connections. All failures call t.Fatalf.
-func NewStack(t T) *Stack {
+func NewStack(t T, opts ...StackOption) *Stack {
 	t.Helper()
+
+	var o stackOptions
+
+	for _, opt := range opts {
+		opt(&o)
+	}
 
 	ctx := t.Context()
 	env := SetUpBackingServices(t)
@@ -95,9 +116,19 @@ func NewStack(t T) *Stack {
 		PingInterval:    time.Second,
 		PingGrace:       3 * time.Second,
 		DefaultLanguage: "sv-se",
-		OIDCProvider:    provider,
-		OIDCVerifier:    verifier,
-		OIDCConfig: &oauth2.Config{
+		// The test server speaks plain HTTP, and a Secure cookie would
+		// not survive a round trip over it.
+		InsecureCookies: true,
+		Templates:       mustSub(t, spellweb.TemplateFS, "templates"),
+		Locales:         mustSub(t, spellweb.LocaleFS, "locales"),
+		Assets:          mustSub(t, spellweb.AssetFS, "assets"),
+		Docs:            docs.FS,
+	}
+
+	if !o.noUI {
+		params.OIDCProvider = provider
+		params.OIDCVerifier = verifier
+		params.OIDCConfig = &oauth2.Config{
 			ClientID:     "spell-ui",
 			ClientSecret: "pass",
 			Endpoint:     provider.Endpoint(),
@@ -106,15 +137,8 @@ func NewStack(t T) *Stack {
 				oidc.ScopeOpenID, "profile", "email",
 				internal.ScopeSpellcheckWrite,
 			},
-		},
-		CookieKeyring: keyring,
-		// The test server speaks plain HTTP, and a Secure cookie would
-		// not survive a round trip over it.
-		InsecureCookies: true,
-		Templates:       mustSub(t, spellweb.TemplateFS, "templates"),
-		Locales:         mustSub(t, spellweb.LocaleFS, "locales"),
-		Assets:          mustSub(t, spellweb.AssetFS, "assets"),
-		Docs:            docs.FS,
+		}
+		params.CookieKeyring = keyring
 	}
 
 	app, err := internal.NewApplication(ctx, params)

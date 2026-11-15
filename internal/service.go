@@ -302,9 +302,13 @@ func (a *Application) Run(ctx context.Context) error {
 	server.RegisterConnect(dictPath, dictHandler, opts)
 	server.RegisterConnect(rulesPath, rulesHandler, opts)
 
-	err = a.setupUI(server.Mux)
-	if err != nil {
-		return fmt.Errorf("set up web UI: %w", err)
+	// The web UI is optional: without a login client there is nothing to
+	// serve it with, and the RPC surface stands on its own.
+	if a.p.OIDCProvider != nil {
+		err = a.setupUI(server.Mux)
+		if err != nil {
+			return fmt.Errorf("set up web UI: %w", err)
+		}
 	}
 
 	a.registerReadyChecks(server.Health)

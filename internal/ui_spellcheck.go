@@ -229,11 +229,14 @@ func formatSpans(spans []*spell.TextSpan) string {
 }
 
 func correctionLevelLabel(level spell.CorrectionLevel) string {
-	if level == spell.CorrectionLevel_LEVEL_SUGGESTION {
+	switch level {
+	case spell.CorrectionLevel_LEVEL_SUGGESTION:
 		return uiLevelSuggestion
+	case spell.CorrectionLevel_LEVEL_ENTITY:
+		return uiLevelEntity
+	default:
+		return uiLevelError
 	}
-
-	return uiLevelError
 }
 
 // preferredLanguage picks the language from the lang cookie when it matches a

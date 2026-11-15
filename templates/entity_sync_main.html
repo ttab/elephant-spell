@@ -1,0 +1,92 @@
+{{with .Contents}}
+{{if .Reloaded}}
+<div class="flash-message success" data-reloaded>
+  {{if .ReloadedLanguages}}{{t "EntityReloadRequested" "Every replica will rebuild these languages from the entity table within seconds:"}} {{range $i, $l := .ReloadedLanguages}}{{if $i}}, {{end}}{{$l}}{{end}}{{else}}{{t "EntityReloadNothing" "There are no entities to reload."}}{{end}}
+</div>
+{{end}}
+{{if not .Enabled}}
+<div class="flash-message warning" data-sync-off>{{t "EntitySyncOff" "The entity sync is off: the service has no REPOSITORY_ENDPOINT, or NO_ENTITY_SYNC is set. Spell recognises the entities already in its table, but no change made in eidos2 reaches it."}}</div>
+{{end}}
+
+<section class="entity-sync-section" data-section="follower">
+  <h3>{{t "EntitySyncFollower" "Following the repository eventlog"}}</h3>
+  <dl class="entity-sync-facts">
+    <dt>{{t "EntitySyncRunningOn" "Running on"}}</dt>
+    <dd>{{with .Lock}}{{.Holder}} <span class="entity-sync-muted">({{t "EntitySyncLockRenewed" "lock renewed"}} {{td "TimeAgo" "{{.}} ago" .TouchedAge}})</span>{{else}}{{t "EntitySyncNoLock" "No replica has run the entity sync yet."}}{{end}}</dd>
+    {{with .Follower}}
+    <dt>{{t "EntitySyncPosition" "Position"}}</dt>
+    <dd data-position>{{.Position}} {{if .CaughtUp}}<span class="entity-sync-muted">({{t "EntitySyncCaughtUp" "following the tail"}})</span>{{else}}<span class="entity-sync-muted">({{t "EntitySyncCatchingUp" "catching up on the compacted log"}})</span>{{end}}</dd>
+    <dt>{{t "EntitySyncLastEvent" "Last event applied"}}</dt>
+    <dd data-last-event>{{if .LastEvent}}{{.LastEvent}} <span class="entity-sync-muted">({{td "TimeAgo" "{{.}} ago" .Lag}})</span>{{else}}{{t "EntitySyncNoEvent" "None since the follower started at the tail"}}{{end}}</dd>
+    <dt>{{t "EntitySyncStored" "Position stored"}}</dt>
+    <dd>{{.Stored}} <span class="entity-sync-muted">({{td "TimeAgo" "{{.}} ago" .StoredAge}})</span></dd>
+    {{else}}
+    <dt>{{t "EntitySyncPosition" "Position"}}</dt>
+    <dd data-position>{{t "EntitySyncNotStarted" "The follower has not started yet."}}</dd>
+    {{end}}
+  </dl>
+  <p class="help-text">{{t "EntitySyncLagHelp" "The last event is the newest entity change the sync has mirrored. On a quiet day it can be hours old while the sync is perfectly current; a lock renewed seconds ago says the sync is running."}}</p>
+</section>
+
+<section class="entity-sync-section" data-section="initial">
+  <h3>{{t "EntityInitialSync" "Initial sync"}}</h3>
+  <p data-initial>
+    {{with .Initial}}
+      {{if .Done}}
+        {{td "EntityInitialSyncDone" "Completed {{.Updated}} ({{.UpdatedAge}} ago)." .}}
+      {{else}}
+        {{td "EntityInitialSyncRunning" "In progress since {{.Started}}: {{.Written}} entities written so far, the last page {{.UpdatedAge}} ago." .}} {{t "EntityInitialSyncWaiting" "Changes made in eidos2 are not followed until it completes."}}
+      {{end}}
+    {{else}}
+      {{t "EntityInitialSyncNotRun" "Has not run yet."}}
+    {{end}}
+  </p>
+</section>
+
+<section class="entity-sync-section" data-section="languages">
+  <h3>{{t "EntitiesPerLanguage" "Entities per language"}}</h3>
+  {{if .Languages}}
+  <table class="entity-sync-table">
+    <thead>
+      <tr>
+        <th>{{t "Language" "Language"}}</th>
+        <th>{{t "EntitiesPublished" "Published"}}</th>
+        <th>{{t "EntitiesUnpublished" "Unpublished"}}</th>
+        <th>{{t "EntitiesLoaded" "Loaded here"}}</th>
+        <th>{{t "EntityNamesTooLong" "Names too long"}}</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      {{range .Languages}}
+      <tr data-language="{{.Language}}">
+        <td>{{.Language}}</td>
+        <td>{{.Usable}}</td>
+        <td>{{.Unpublished}}</td>
+        <td{{if ne .Loaded .Usable}} class="entity-sync-differs"{{end}}>{{.Loaded}}</td>
+        <td>{{.TooLong}}</td>
+        <td>
+          <form hx-post="/entities/_reload" hx-target="#entity-sync-main" hx-disabled-elt="find button">
+            <input type="hidden" name="language" value="{{.Language}}">
+            <button type="submit" class="btn btn-sm">{{t "EntityReload" "Reload"}}</button>
+          </form>
+        </td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+  <p class="help-text">{{t "EntitiesLoadedHelp" "Loaded here counts the entities in the replica that served this page; it should match Published once the replica has caught up. Names longer than five words are kept but never matched as a whole name."}}</p>
+  {{else}}
+  <p data-no-entities>{{t "NoEntities" "There are no entities yet."}}</p>
+  {{end}}
+</section>
+
+<section class="entity-sync-section" data-section="reload">
+  <h3>{{t "EntityReloadAll" "Reload every language"}}</h3>
+  <p class="help-text">{{t "EntityReloadHelp" "A reload makes every replica rebuild its entities from the table spell already holds. It reads nothing from the repository and does not run the initial sync again, so it will not bring in a name that is missing from the table; it fixes a replica whose counts disagree with the table. Memory use rises for a moment while each replica rebuilds."}}</p>
+  <form hx-post="/entities/_reload" hx-target="#entity-sync-main" hx-disabled-elt="find button">
+    <input type="hidden" name="language" value="">
+    <button type="submit" class="btn btn-primary">{{t "EntityReloadAll" "Reload every language"}}</button>
+  </form>
+</section>
+{{end}}

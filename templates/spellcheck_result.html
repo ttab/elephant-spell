@@ -13,7 +13,7 @@
     <li class="spellcheck-entry">
       <div class="spellcheck-entry-head">
         <span class="spellcheck-term">{{.Text}}</span>
-        <span class="badge-level badge-{{.Level}}">{{if eq .Level "error"}}{{t "Error" "Error"}}{{else}}{{t "Suggestion" "Suggestion"}}{{end}}</span>
+        <span class="badge-level badge-{{.Level}}">{{if eq .Level "error"}}{{t "Error" "Error"}}{{else if eq .Level "entity"}}{{t "Entity" "Entity"}}{{else}}{{t "Suggestion" "Suggestion"}}{{end}}</span>
         {{if .Status}}<span class="entry-item-status">{{.Status}}</span>{{else}}<span class="entry-item-status">{{t "FromHunspell" "hunspell"}}</span>{{end}}
         {{if .Spans}}<span class="spellcheck-spans">@ {{.Spans}}</span>{{end}}
       </div>

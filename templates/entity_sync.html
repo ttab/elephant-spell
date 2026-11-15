@@ -1,0 +1,9 @@
+{{template "header" .}}
+<div class="spellcheck-page entity-sync-page">
+  <h2>{{t "EntitySync" "Entity sync"}}</h2>
+  <p class="help-text">{{t "EntitySyncIntro" "The people, places and organisations spell recognises are managed in eidos2 and mirrored here from the repository. This page shows how far the mirroring has got; nothing here edits an entity."}}</p>
+  <div id="entity-sync-main">
+    {{template "entity_sync_main.html" .}}
+  </div>
+</div>
+{{template "footer" .}}

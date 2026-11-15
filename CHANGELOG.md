@@ -168,6 +168,15 @@ Changes:
 - The entry form's common-mistakes preview counts combinations without
   generating them, and marks the line that takes the entry over the
   expansion limit.
+- The admin UI has a new **Entity sync** page at `/entities/`, for users with
+  `spell_write`. It shows which replica runs the sync, its position, the age
+  of the last event applied, the initial sync's progress and the entity
+  counts per language, and its **Reload** buttons make every replica rebuild
+  one language or all of them from the `entity` table. It edits no entity and
+  never reads the repository. See
+  [the entity sync page](docs/architecture.md#the-entity-sync-page).
+- The UI's spellcheck page shows a recognised entity as `Entity` rather than
+  as an error.
 - In the UI, the moderation page refuses a negative page number instead of
   failing, and a rule's page answers 404 when the rule belongs to another
   language than the address names.
@@ -205,6 +214,9 @@ Changes:
   one with 8,000 matches from 730 ms to 45 ms.
 - A spellcheck stops once the client has gone away or its deadline has
   passed, instead of running hunspell over the rest of the text.
+- The desk's guide has a new [Names](docs/guide/entities.md) page: why a name
+  such as Stockholm is marked, why a name is no longer flagged, and what to
+  look at when a new name still is.
 
 ## [v1.7.0] - 2026-11-03
 

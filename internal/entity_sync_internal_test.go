@@ -841,6 +841,12 @@ func TestEntitySyncFollow(t *testing.T) {
 	_, err := app.q.GetEntity(t.Context(), anna)
 	eltest.Must(t, err, "read the published entity")
 
+	// The status page's lag is the age of the last applied event, which
+	// the follower stores with its position.
+	if state, _ := storedPosition(t, app); state.LastEvent.IsZero() {
+		t.Error("the follower did not store the time of the last event")
+	}
+
 	_, err = app.q.GetEntity(t.Context(), before)
 	eltest.Must(t, err, "read the entity the initial sync listed")
 

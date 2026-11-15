@@ -13,9 +13,9 @@ import (
 //go:embed guide/*.md
 var guideFS embed.FS
 
-// FS is the guide, rooted so that DocsUI sees index.md, dictionaries.md and
-// rules.md at the top level and serves them at /docs/, /docs/dictionaries
-// and /docs/rules as before.
+// FS is the guide, rooted so that DocsUI sees index.md and the other pages
+// at the top level and serves them at /docs/ and /docs/{name}, such as
+// /docs/dictionaries, /docs/rules and /docs/entities.
 var FS = func() fs.FS {
 	sub, err := fs.Sub(guideFS, "guide")
 	if err != nil {

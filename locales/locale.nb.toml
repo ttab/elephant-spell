@@ -336,3 +336,105 @@ other = "Ordet finnes ikke lenger"
 
 [RenameFailed]
 other = "Kunne ikke gi ordet nytt navn"
+
+[EntitySync]
+other = "Entitetssynk"
+
+[EntitySyncIntro]
+other = "Personene, stedene og organisasjonene spell kjenner igjen, forvaltes i eidos2 og speiles hit fra repositoryet. Siden viser hvor langt speilingen har kommet; her redigeres ingen entiteter."
+
+[EntityReloadRequested]
+other = "Alle replikaer bygger opp disse språkene på nytt fra entitetstabellen innen noen sekunder:"
+
+[EntityReloadNothing]
+other = "Det finnes ingen entiteter å laste inn på nytt."
+
+[EntitySyncOff]
+other = "Entitetssynken er slått av: tjenesten mangler REPOSITORY_ENDPOINT, eller NO_ENTITY_SYNC er satt. Spell kjenner igjen entitetene som allerede ligger i tabellen, men ingen endringer i eidos2 kommer fram."
+
+[EntitySyncFollower]
+other = "Følger repositoryets eventlog"
+
+[EntitySyncRunningOn]
+other = "Kjører på"
+
+[EntitySyncLockRenewed]
+other = "låsen fornyet"
+
+[TimeAgo]
+other = "for {{.}} siden"
+
+[EntitySyncNoLock]
+other = "Ingen replika har kjørt entitetssynken ennå."
+
+[EntitySyncPosition]
+other = "Posisjon"
+
+[EntitySyncCaughtUp]
+other = "følger slutten av loggen"
+
+[EntitySyncCatchingUp]
+other = "leser inn den kompakterte loggen"
+
+[EntitySyncLastEvent]
+other = "Sist anvendte hendelse"
+
+[EntitySyncNoEvent]
+other = "Ingen siden følgeren startet ved slutten av loggen"
+
+[EntitySyncStored]
+other = "Posisjon lagret"
+
+[EntitySyncNotStarted]
+other = "Følgeren har ikke startet ennå."
+
+[EntitySyncLagHelp]
+other = "Den siste hendelsen er den nyeste entitetsendringen synken har speilet. En rolig dag kan den være flere timer gammel selv om synken er helt oppdatert; en lås som ble fornyet for noen sekunder siden, viser at synken kjører."
+
+[EntityInitialSync]
+other = "Første synk"
+
+[EntityInitialSyncDone]
+other = "Fullført {{.Updated}} (for {{.UpdatedAge}} siden)."
+
+[EntityInitialSyncRunning]
+other = "Pågår siden {{.Started}}: {{.Written}} entiteter skrevet så langt, den siste siden for {{.UpdatedAge}} siden."
+
+[EntityInitialSyncWaiting]
+other = "Endringer i eidos2 følges ikke før den er fullført."
+
+[EntityInitialSyncNotRun]
+other = "Har ikke kjørt ennå."
+
+[EntitiesPerLanguage]
+other = "Entiteter per språk"
+
+[EntitiesPublished]
+other = "Publiserte"
+
+[EntitiesUnpublished]
+other = "Avpubliserte"
+
+[EntitiesLoaded]
+other = "Lastet her"
+
+[EntityNamesTooLong]
+other = "For lange navn"
+
+[EntityReload]
+other = "Last inn på nytt"
+
+[EntitiesLoadedHelp]
+other = "Lastet her teller entitetene i replikaen som viste denne siden; når replikaen har tatt igjen, skal tallet stemme med Publiserte. Navn med mer enn fem ord lagres, men matches aldri som et helt navn."
+
+[NoEntities]
+other = "Det finnes ingen entiteter ennå."
+
+[EntityReloadAll]
+other = "Last inn alle språk på nytt"
+
+[EntityReloadHelp]
+other = "En ny innlasting får alle replikaer til å bygge opp entitetene sine på nytt fra tabellen spell allerede har. Den leser ingenting fra repositoryet og kjører ikke den første synken på nytt, så den henter ikke inn et navn som mangler i tabellen; den retter en replika der tallene ikke stemmer med tabellen. Minnebruken øker et øyeblikk mens hver replika bygger opp på nytt."
+
+[Entity]
+other = "Entitet"

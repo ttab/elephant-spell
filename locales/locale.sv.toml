@@ -336,3 +336,105 @@ other = "Ordet finns inte längre"
 
 [RenameFailed]
 other = "Kunde inte byta namn på ordet"
+
+[EntitySync]
+other = "Entitetssynk"
+
+[EntitySyncIntro]
+other = "Personerna, platserna och organisationerna som spell känner igen hanteras i eidos2 och speglas hit från repositoryt. Sidan visar hur långt speglingen har kommit; här redigeras inga entiteter."
+
+[EntityReloadRequested]
+other = "Alla repliker bygger om de här språken från entitetstabellen inom några sekunder:"
+
+[EntityReloadNothing]
+other = "Det finns inga entiteter att läsa om."
+
+[EntitySyncOff]
+other = "Entitetssynken är avstängd: tjänsten saknar REPOSITORY_ENDPOINT, eller så är NO_ENTITY_SYNC satt. Spell känner igen de entiteter som redan finns i tabellen, men inga ändringar i eidos2 når fram."
+
+[EntitySyncFollower]
+other = "Följer repositoryts eventlog"
+
+[EntitySyncRunningOn]
+other = "Körs på"
+
+[EntitySyncLockRenewed]
+other = "låset förnyat"
+
+[TimeAgo]
+other = "för {{.}} sedan"
+
+[EntitySyncNoLock]
+other = "Ingen replik har kört entitetssynken än."
+
+[EntitySyncPosition]
+other = "Position"
+
+[EntitySyncCaughtUp]
+other = "följer slutet av loggen"
+
+[EntitySyncCatchingUp]
+other = "läser ikapp den kompakterade loggen"
+
+[EntitySyncLastEvent]
+other = "Senast tillämpade händelse"
+
+[EntitySyncNoEvent]
+other = "Ingen sedan följaren startade vid slutet av loggen"
+
+[EntitySyncStored]
+other = "Position sparad"
+
+[EntitySyncNotStarted]
+other = "Följaren har inte startat än."
+
+[EntitySyncLagHelp]
+other = "Den senaste händelsen är den nyaste entitetsändringen som synken har speglat. En lugn dag kan den vara flera timmar gammal fast synken är helt aktuell; ett lås som förnyades för några sekunder sedan visar att synken körs."
+
+[EntityInitialSync]
+other = "Första synk"
+
+[EntityInitialSyncDone]
+other = "Klar {{.Updated}} (för {{.UpdatedAge}} sedan)."
+
+[EntityInitialSyncRunning]
+other = "Pågår sedan {{.Started}}: {{.Written}} entiteter skrivna hittills, den senaste sidan för {{.UpdatedAge}} sedan."
+
+[EntityInitialSyncWaiting]
+other = "Ändringar i eidos2 följs inte förrän den är klar."
+
+[EntityInitialSyncNotRun]
+other = "Har inte körts än."
+
+[EntitiesPerLanguage]
+other = "Entiteter per språk"
+
+[EntitiesPublished]
+other = "Publicerade"
+
+[EntitiesUnpublished]
+other = "Avpublicerade"
+
+[EntitiesLoaded]
+other = "Inlästa här"
+
+[EntityNamesTooLong]
+other = "För långa namn"
+
+[EntityReload]
+other = "Läs om"
+
+[EntitiesLoadedHelp]
+other = "Inlästa här räknar entiteterna i repliken som visade den här sidan; när repliken är ikapp ska det stämma med Publicerade. Namn med fler än fem ord sparas men matchas aldrig som ett helt namn."
+
+[NoEntities]
+other = "Det finns inga entiteter än."
+
+[EntityReloadAll]
+other = "Läs om alla språk"
+
+[EntityReloadHelp]
+other = "En omläsning får alla repliker att bygga om sina entiteter från tabellen som spell redan har. Den läser ingenting från repositoryt och kör inte den första synken igen, så den hämtar inte in ett namn som saknas i tabellen; den rättar en replik vars siffror inte stämmer med tabellen. Minnesanvändningen ökar en kort stund medan varje replik bygger om."
+
+[Entity]
+other = "Entitet"

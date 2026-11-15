@@ -336,3 +336,105 @@ other = "The entry no longer exists"
 
 [RenameFailed]
 other = "Could not rename the entry"
+
+[EntitySync]
+other = "Entity sync"
+
+[EntitySyncIntro]
+other = "The people, places and organisations spell recognises are managed in eidos2 and mirrored here from the repository. This page shows how far the mirroring has got; nothing here edits an entity."
+
+[EntityReloadRequested]
+other = "Every replica will rebuild these languages from the entity table within seconds:"
+
+[EntityReloadNothing]
+other = "There are no entities to reload."
+
+[EntitySyncOff]
+other = "The entity sync is off: the service has no REPOSITORY_ENDPOINT, or NO_ENTITY_SYNC is set. Spell recognises the entities already in its table, but no change made in eidos2 reaches it."
+
+[EntitySyncFollower]
+other = "Following the repository eventlog"
+
+[EntitySyncRunningOn]
+other = "Running on"
+
+[EntitySyncLockRenewed]
+other = "lock renewed"
+
+[TimeAgo]
+other = "{{.}} ago"
+
+[EntitySyncNoLock]
+other = "No replica has run the entity sync yet."
+
+[EntitySyncPosition]
+other = "Position"
+
+[EntitySyncCaughtUp]
+other = "following the tail"
+
+[EntitySyncCatchingUp]
+other = "catching up on the compacted log"
+
+[EntitySyncLastEvent]
+other = "Last event applied"
+
+[EntitySyncNoEvent]
+other = "None since the follower started at the tail"
+
+[EntitySyncStored]
+other = "Position stored"
+
+[EntitySyncNotStarted]
+other = "The follower has not started yet."
+
+[EntitySyncLagHelp]
+other = "The last event is the newest entity change the sync has mirrored. On a quiet day it can be hours old while the sync is perfectly current; a lock renewed seconds ago says the sync is running."
+
+[EntityInitialSync]
+other = "Initial sync"
+
+[EntityInitialSyncDone]
+other = "Completed {{.Updated}} ({{.UpdatedAge}} ago)."
+
+[EntityInitialSyncRunning]
+other = "In progress since {{.Started}}: {{.Written}} entities written so far, the last page {{.UpdatedAge}} ago."
+
+[EntityInitialSyncWaiting]
+other = "Changes made in eidos2 are not followed until it completes."
+
+[EntityInitialSyncNotRun]
+other = "Has not run yet."
+
+[EntitiesPerLanguage]
+other = "Entities per language"
+
+[EntitiesPublished]
+other = "Published"
+
+[EntitiesUnpublished]
+other = "Unpublished"
+
+[EntitiesLoaded]
+other = "Loaded here"
+
+[EntityNamesTooLong]
+other = "Names too long"
+
+[EntityReload]
+other = "Reload"
+
+[EntitiesLoadedHelp]
+other = "Loaded here counts the entities in the replica that served this page; it should match Published once the replica has caught up. Names longer than five words are kept but never matched as a whole name."
+
+[NoEntities]
+other = "There are no entities yet."
+
+[EntityReloadAll]
+other = "Reload every language"
+
+[EntityReloadHelp]
+other = "A reload makes every replica rebuild its entities from the table spell already holds. It reads nothing from the repository and does not run the initial sync again, so it will not bring in a name that is missing from the table; it fixes a replica whose counts disagree with the table. Memory use rises for a moment while each replica rebuilds."
+
+[Entity]
+other = "Entity"

@@ -11,6 +11,9 @@ import "github.com/ttab/elephant-spell/postgres"
 const (
 	uiLevelError      = "error"
 	uiLevelSuggestion = "suggestion"
+	// uiLevelEntity is a recognised entity name, only ever reported by a
+	// check: entries and rules cannot be given it.
+	uiLevelEntity = "entity"
 )
 
 // Moderation statuses, as the entry_status enum spells them. An entry or rule

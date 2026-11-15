@@ -197,7 +197,7 @@ What the listing gives the sync, and why it is shaped this way:
 
 A document the extraction refuses is logged and counted, not fatal. A listing call that fails any other way fails the run, which `joblock.Run` retries from the stored cursor.
 
-**Only an operator re-runs it**, by deleting the `entity-initial-sync` row; see [ops.md](ops.md#re-running-the-initial-entity-sync). It is the heavy operation the admin UI's resync deliberately does not offer.
+**Only an operator re-runs it**, by deleting the `entity-initial-sync` row; see [ops.md](ops.md#re-running-the-initial-entity-sync). It is the heavy operation the admin UI's reload buttons deliberately do not offer.
 
 #### Supervision
 
@@ -329,7 +329,22 @@ Rules are keyed by a generated sequential id, not by name. The name is a non-uni
 
 Optional: it is mounted only when `UI_OIDC_PROVIDER` is set, and then logs in with its own browser client (`UI_CLIENT_ID`), never with the service account in `CLIENT_ID`. Without it the RPC surface serves alone. Built on [howdah](https://github.com/ttab/howdah): OIDC login, a `PageMux` for the UI routes, and the service's own RPC implementations called in-process rather than over the wire. `bridgeServiceAuth` turns the browser session into the `AuthInfo` the RPC handlers expect.
 
-The sections are Dictionaries, Rules, Moderation, Spellcheck (a scratch pad for trying text against the current state) and Documentation.
+The sections are Dictionaries, Rules, Moderation, Spellcheck (a scratch pad for trying text against the current state), Entity sync and Documentation.
+
+### The entity sync page
+
+`EntitySyncUI` at `/entities/` shows the state of the [entity sync](#the-entity-sync) and holds the reload buttons; both routes need `spell_write`. **There is no entity browser and nothing to edit**: entities are managed in eidos2, and a page that changed them would be a second source of truth for something this service only mirrors.
+
+The page is read from the database and from the index of the replica that serves it, never from the repository:
+
+- the `entity-sync` job lock's holder and when it last renewed the lock, which says the sync is running;
+- the follower's stored position, whether it is following the tail or still catching up on the compacted log, and the repository timestamp of the last event it applied, which the follower stores with its position as `last_event` so that the page can show the lag without asking the repository;
+- the initial sync's state, and while it runs the number of rows written since it `started`;
+- per language, the usable and unpublished rows in the `entity` table next to what this replica's index has loaded and how many of its names are too long to match.
+
+Every age is measured against the database's clock. The page is mounted whenever the UI is, and says so when the entity sync is off: the entities already in the table are still matched and can still be reloaded.
+
+**The reload buttons record reload events and nothing else.** For one language, or for every language that has rows or is loaded on the replica handling the request, a press records one `kind='entity'`, `entry='*'` event in the local eventlog through `recordEntityChanges`, and every replica rebuilds those languages from the table (see [entity events](#entity-events)). It never runs the [initial sync](#the-initial-sync) again: that reads the whole repository and belongs to an operator who has decided the table is wrong, not to someone guessing at a button.
 
 **Two protections come from the `PageMux` and are not configurable**: a cross-site `POST`/`PUT`/`PATCH`/`DELETE` is refused with a 403, and every UI response carries `Content-Security-Policy: frame-ancestors 'none'`. Anything that must be posted to from another origin belongs on the bare `http.ServeMux` instead.
 
@@ -382,7 +397,7 @@ An unauthenticated or unparseable token is answered `unauthenticated` (401). `pe
 | `rule` | Pattern rules, keyed by a sequential id, with `language` indexed. `level` and `status` share the entry table's enums. |
 | `eventlog` | The local eventlog. `(language, entry, deleted, kind)`; no payload. `kind` routes an event to the word store, the rule store or the entity index — rules used to live on the entry row, and [ADR-0003](adr/0003-rules-live-in-their-own-table.md) says what that cost. |
 | `entity` | Entities mirrored from the repository, keyed by uuid, with `language` indexed. `names` is an array holding the title and the alias titles. Only `usable` rows are loaded; an unpublished entity keeps its row with `usable` false. |
-| `sync_state` | Named jsonb state for background followers. `entity-eventlog` holds the entity sync's repository eventlog position, `{"position": N, "caught_up": bool}`; `entity-initial-sync` the initial sync's progress, `{"done": bool, "listing", "after", "started"}`. |
+| `sync_state` | Named jsonb state for background followers. `entity-eventlog` holds the entity sync's repository eventlog position, `{"position": N, "caught_up": bool, "last_event": time}`, the last being the repository timestamp of the last event applied; `entity-initial-sync` the initial sync's progress, `{"done": bool, "listing", "after", "started"}`. |
 | `job_lock` | The `eventlog-prune` and `entity-sync` locks. |
 | `schema_version` | tern's migration state. |
 

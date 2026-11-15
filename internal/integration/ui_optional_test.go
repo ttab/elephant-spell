@@ -40,24 +40,28 @@ func TestOptionalUI(t *testing.T) {
 				},
 			}
 
-			req, err := http.NewRequestWithContext(t.Context(),
-				http.MethodGet, stack.BaseURL+"/dictionaries/sv-se/", nil)
-			if err != nil {
-				t.Fatalf("create request: %v", err)
-			}
+			// The entity sync page is mounted with the rest of the
+			// UI, whether or not the entity sync runs.
+			for _, path := range []string{"/dictionaries/sv-se/", "/entities/"} {
+				req, err := http.NewRequestWithContext(t.Context(),
+					http.MethodGet, stack.BaseURL+path, nil)
+				if err != nil {
+					t.Fatalf("create request: %v", err)
+				}
 
-			res, err := client.Do(req)
-			if err != nil {
-				t.Fatalf("get UI page: %v", err)
-			}
+				res, err := client.Do(req)
+				if err != nil {
+					t.Fatalf("get UI page %s: %v", path, err)
+				}
 
-			_ = res.Body.Close()
+				_ = res.Body.Close()
 
-			mounted := res.StatusCode != http.StatusNotFound
+				mounted := res.StatusCode != http.StatusNotFound
 
-			if mounted != tc.wantUIPage {
-				t.Errorf("UI page answered %d, want mounted=%v",
-					res.StatusCode, tc.wantUIPage)
+				if mounted != tc.wantUIPage {
+					t.Errorf("UI page %s answered %d, want mounted=%v",
+						path, res.StatusCode, tc.wantUIPage)
+				}
 			}
 		})
 	}

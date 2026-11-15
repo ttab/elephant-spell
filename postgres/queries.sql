@@ -279,3 +279,28 @@ VALUES (@name, @data, now())
 ON CONFLICT (name) DO UPDATE SET
    data = excluded.data,
    updated = excluded.updated;
+
+-- GetSyncStateRow reads a sync_state row with the time it was last written,
+-- for the entity sync status page.
+-- name: GetSyncStateRow :one
+SELECT name, data, updated FROM sync_state WHERE name = @name;
+
+-- EntityCounts counts the entity rows of each language, the usable ones that
+-- are loaded for matching and the unpublished ones kept for a later publish.
+-- name: EntityCounts :many
+SELECT language,
+       COUNT(*) FILTER (WHERE usable) AS usable,
+       COUNT(*) FILTER (WHERE NOT usable) AS unusable
+FROM entity
+GROUP BY language
+ORDER BY language;
+
+-- CountEntitiesUpdatedSince counts the entity rows written at or after a point
+-- in time: the rows an initial entity sync in progress has written so far.
+-- name: CountEntitiesUpdatedSince :one
+SELECT COUNT(*) FROM entity WHERE updated >= @since;
+
+-- GetJobLock reads a job lock: which replica holds it and when the holder
+-- last renewed it.
+-- name: GetJobLock :one
+SELECT holder, touched, iteration FROM job_lock WHERE name = @name;

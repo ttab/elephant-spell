@@ -1219,6 +1219,64 @@ body {
   color: var(--color-primary);
 }
 
+.badge-entity {
+  background: color-mix(in srgb, var(--color-success) 18%, transparent);
+  color: var(--color-success);
+}
+
+/* Entity sync page */
+.entity-sync-section {
+  margin-top: 24px;
+}
+
+.entity-sync-section h3 {
+  margin: 0 0 8px;
+  font-size: 1rem;
+}
+
+.entity-sync-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 16px;
+  margin: 0 0 8px;
+}
+
+.entity-sync-facts dt {
+  font-weight: 600;
+}
+
+.entity-sync-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.entity-sync-muted {
+  color: var(--color-text-muted);
+}
+
+.entity-sync-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+
+.entity-sync-table th,
+.entity-sync-table td {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--color-border);
+  text-align: left;
+}
+
+.entity-sync-table form {
+  margin: 0;
+}
+
+.entity-sync-differs {
+  color: var(--color-warning-text);
+  font-weight: 600;
+}
+
 .spellcheck-suggest-row {
   display: flex;
   flex-wrap: wrap;

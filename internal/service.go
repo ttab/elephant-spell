@@ -525,6 +525,11 @@ func (a *Application) setupUI(mux *http.ServeMux) error {
 		supportedLanguages, a.p.DefaultLanguage,
 	)
 
+	// Shown whether or not this deployment runs the entity sync: the page
+	// says when it is off, and the entities already in the table are
+	// still matched and can still be reloaded.
+	cEntities := NewEntitySyncUI(a.logger, cAuth, a)
+
 	cLangs, err := NewLanguages(a.p.Locales)
 	if err != nil {
 		return fmt.Errorf("load languages: %w", err)
@@ -541,7 +546,8 @@ func (a *Application) setupUI(mux *http.ServeMux) error {
 		a.logger, mux,
 		a.p.Templates, a.p.Locales, a.p.Assets,
 		[]howdah.Component{
-			cAuth, cLangs, cUserInfo, cSpellcheck, cDicts, cRules, cDocs,
+			cAuth, cLangs, cUserInfo, cSpellcheck, cDicts, cRules,
+			cEntities, cDocs,
 		},
 	)
 	if err != nil {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -207,6 +208,17 @@ func EntitySyncScopes() []string {
 type EntityEventlogState struct {
 	Position int64 `json:"position"`
 	CaughtUp bool  `json:"caught_up"`
+	// LastEvent is the repository's timestamp of the last event the
+	// follower applied, kept so that the admin UI can show the sync's lag
+	// without asking the repository. Zero until the follower has applied
+	// an event with a timestamp it could read.
+	LastEvent time.Time `json:"last_event,omitzero"`
+}
+
+// sameProgress reports whether two states are at the same place in the
+// repository eventlog.
+func (s EntityEventlogState) sameProgress(o EntityEventlogState) bool {
+	return s.Position == o.Position && s.CaughtUp == o.CaughtUp
 }
 
 // errNoSyncState is returned by loadSyncState when nothing is stored under
@@ -422,9 +434,13 @@ func (a *Application) followEntityEventlog(
 		m.polled(time.Now())
 
 		pos, caughtUp := follower.GetState()
-		next := EntityEventlogState{Position: pos, CaughtUp: caughtUp}
+		next := EntityEventlogState{
+			Position:  pos,
+			CaughtUp:  caughtUp,
+			LastEvent: lastEventTime(items, state.LastEvent),
+		}
 
-		if len(items) == 0 && next == state {
+		if len(items) == 0 && next.sameProgress(state) {
 			continue
 		}
 
@@ -435,6 +451,21 @@ func (a *Application) followEntityEventlog(
 
 		state = next
 	}
+}
+
+// lastEventTime returns the repository timestamp of the last event in a batch
+// that has a readable one, and previous when none has.
+func lastEventTime(
+	items []*repository.EventlogItem, previous time.Time,
+) time.Time {
+	for _, item := range slices.Backward(items) {
+		ts, err := time.Parse(time.RFC3339, item.Timestamp)
+		if err == nil {
+			return ts
+		}
+	}
+
+	return previous
 }
 
 // What the entity sync does with an event's entity.

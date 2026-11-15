@@ -222,6 +222,8 @@ Out of order, the common one is (2): a rollout where every pod crashloops on `no
 
 **The signal:** `time() - spell_entity_sync_event_timestamp_seconds` growing on the replica holding the sync while `spell_entity_sync_poll_timestamp_seconds` is fresh means the repository eventlog is quiet, not stuck; both stale, or `NaN` on every replica, means nothing is following. `pg_job_lock_restarts_total{name="entity-sync"}` climbing means the sync is failing and backing off; each failed attempt is logged as `failed to run entity_sync in job lock`, and a sync that has given up as `run the entity sync`.
 
+The admin UI's **Entity sync** page, `/entities/` (needs `spell_write`), shows the same from the database, without a dashboard: the replica holding the lock and when it last renewed it, the stored position and the age of the last event applied, the initial sync's state, and the entity counts per language. A lock renewed seconds ago with an old last event is a quiet repository eventlog; no lock, or one renewed minutes ago, is a sync that is not running.
+
 **What to do:** with both gauges `NaN` everywhere, check that `REPOSITORY_ENDPOINT` is set and `NO_ENTITY_SYNC` is not; the startup log says `the entity sync is off` and why. With restarts climbing, read the logged error: an unreachable repository or token endpoint resolves itself when they come back, and a document that fails the same way on every attempt holds the sync at that event until somebody looks. 
 ### The initial entity sync never completes
 
@@ -233,13 +235,21 @@ Out of order, the common one is (2): a rollout where every pod crashloops on `no
 SELECT data, updated FROM sync_state WHERE name = 'entity-initial-sync';
 ```
 
-`after` is the cursor of the next page and `updated` when the last page was written. A failed run logs `failed to run entity_sync in job lock` and resumes from that cursor after its backoff, redoing at most one page.
+`after` is the cursor of the next page and `updated` when the last page was written. The admin UI's Entity sync page shows the same, with the number of rows the run has written so far. A failed run logs `failed to run entity_sync in job lock` and resumes from that cursor after its backoff, redoing at most one page.
 
 **What to do:** read the logged error. A repository that is down resolves itself, and a cursor the repository no longer accepts starts the run over by itself (`the repository rejected the initial entity sync cursor, starting over`). A listing that keeps failing in the same place for half an hour ends the process, like any sync failure. A `rate(spell_initial_entity_sync_entities_total{outcome="invalid"}[5m])` is documents without a title or with a bad uuid, which are skipped, not fatal.
 
+### A replica's entities disagree with the table
+
+**What it looks like:** a name is recognised on some requests and not on others, or `spell_entities_loaded{language}` differs between replicas for longer than a drain. On the admin UI's Entity sync page, *Loaded here* differs from *Published* for a language, marked in colour; the count is for whichever replica served the page, so reload it a few times to see others.
+
+**What to do:** press **Reload** for the language, or **Reload every language**, on the Entity sync page. It records one reload event per language in the local eventlog, and every replica rebuilds those languages from the `entity` table within seconds; nothing is read from the repository. Restarting the replica does the same for one replica. A reload does not bring in an entity that is missing from the table: that is the sync's job, see [New entities are flagged as misspellings](#new-entities-are-flagged-as-misspellings) and [re-running the initial sync](#re-running-the-initial-entity-sync).
+
+**A reload moves the memory floor for a moment.** Each replica builds the new trie while checks go on reading the old one, so the entity index's memory roughly doubles until the swap. At under 50k entities that is small, but it is the one operation anyone with `spell_write` can trigger by hand that does so, and a replica close to its memory limit should be given headroom before pressing **Reload every language**.
+
 ### Re-running the initial entity sync
 
-**An operator action, not a button.** The admin UI's resync only makes the replicas reload from the `entity` table; re-running the initial sync lists every entity in the repository again, and belongs to someone who has decided the table itself is wrong — after an outage of the sync long enough for deletes to have been missed, or after the service account's access was fixed.
+**An operator action, not a button.** The admin UI's **Reload** buttons only make the replicas reload from the `entity` table; re-running the initial sync lists every entity in the repository again, and belongs to someone who has decided the table itself is wrong — after an outage of the sync long enough for deletes to have been missed, or after the service account's access was fixed.
 
 1. Delete the progress row:
 
@@ -297,7 +307,7 @@ The `custom_dictionary` check is required: it passes once the `entry_updater` ha
 
 **Roll a cookie key.** Add `COOKIE_KEY_2` with a use-after timestamp in the future, deploy, wait for the timestamp to pass, then remove the old key no sooner than the maximum session age after that. Both keys open while only the newest eligible one seals. The README's [Cookie keys](../README.md#cookie-keys) has the format.
 
-**Force a full dictionary reload on a replica.** Restart it. There is no other mechanism — the preload only runs at startup.
+**Force a full dictionary reload on a replica.** Restart it. There is no other mechanism for entries and rules — the preload only runs at startup. Entities alone can be reloaded on every replica at once from the admin UI's Entity sync page; see [A replica's entities disagree with the table](#a-replicas-entities-disagree-with-the-table).
 
 **Run the migrations.** `go run ./cmd/setup db migrate` from elephant-platform, before the deploy.
 

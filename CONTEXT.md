@@ -91,8 +91,12 @@ The single-leader background job that mirrors the repository's entities into the
 _Avoid_: import, replication, entity drain
 
 **Initial sync**:
-The entity sync's one-off pass over the repository's document listing, which loads every usable entity before the follower starts and ends with one reload event per language. Its progress, the listing's own opaque cursor, is stored in `sync_state` under `entity-initial-sync`; it runs again only when an operator deletes that row. Distinct from a preload, which reads this service's own tables, and from a reload event, which the admin UI's resync sends and which never reads the repository.
+The entity sync's one-off pass over the repository's document listing, which loads every usable entity before the follower starts and ends with one reload event per language. Its progress, the listing's own opaque cursor, is stored in `sync_state` under `entity-initial-sync`; it runs again only when an operator deletes that row. Distinct from a preload, which reads this service's own tables, and from an entity reload, which never reads the repository.
 _Avoid_: bootstrap, backfill, resync
+
+**Entity reload**:
+Every replica rebuilding one language of its entity index from the `entity` table, on a `kind='entity'` local eventlog event whose entry is `*`. The initial sync ends with one per language, and the admin UI's Entity sync page sends them on demand with its **Reload** buttons. It reads nothing from the repository.
+_Avoid_: resync (nothing is synced from the repository), refresh
 
 **Entity name**:
 One string an entity is known by: its title, or the title of one of its `core/alias` blocks. Matched with its exact casing only, so "Sten" is a name and "sten" is not. A name may belong to more than one entity, and a name with more words than a phrase is stored but never matched as a unit.

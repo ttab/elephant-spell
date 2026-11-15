@@ -4,7 +4,7 @@ Spellcheck service combining [hunspell](https://hunspell.github.io/) with an edi
 
 The editor-managed layer has two kinds of item. **Entries** are words and phrases with their common mistakes, alternate forms and context guards; **rules** are patterns with placeholders, for the errors a word list cannot express — number ranges, spacing, context-dependent corrections. Both are moderated by the quality desk before they are marked reviewed, and both are used for spellchecking either way.
 
-Three services expose it — `Check`, `Dictionaries` and `Rules` — each served on both a [Twirp](https://github.com/twitchtv/twirp) and a [Connect](https://connectrpc.com/) mount, alongside a web UI where the dictionaries, the rules, the moderation queue and a spellcheck scratch pad live. Every replica holds the whole editor-managed layer in memory and follows a Postgres eventlog of its own, the local eventlog, to stay current. The persons, places and organisations published in the repository are mirrored into the same layer by an entity sync that follows the repository eventlog, and recognised in checked text.
+Three services expose it — `Check`, `Dictionaries` and `Rules` — each served on both a [Twirp](https://github.com/twitchtv/twirp) and a [Connect](https://connectrpc.com/) mount, alongside a web UI where the dictionaries, the rules, the moderation queue, a spellcheck scratch pad and the entity sync's status live. Every replica holds the whole editor-managed layer in memory and follows a Postgres eventlog of its own, the local eventlog, to stay current. The persons, places and organisations published in the repository are mirrored into the same layer by an entity sync that follows the repository eventlog, and recognised in checked text.
 
 ## Documentation
 
@@ -473,6 +473,8 @@ spell-client upload-csv --file entries.csv --language sv-se
 ## Web UI
 
 The service includes a web UI for managing custom dictionary entries, available at the API server address (default `:1080`). It is served only when `UI_OIDC_PROVIDER` is set (see [Web UI configuration](#web-ui-configuration)), and requires OIDC authentication and the `spell_write` scope for making changes.
+
+The **Entity sync** page at `/entities/` shows how far the mirroring of entities from the repository has got, and has a button that makes every replica reload its entities from the `entity` table. Both need `spell_write`. Entities themselves are managed in eidos2 and cannot be edited here. See [the entity sync page](docs/architecture.md#the-entity-sync-page).
 
 ## Supported languages
 

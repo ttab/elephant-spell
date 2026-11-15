@@ -12,6 +12,19 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countEntitiesUpdatedSince = `-- name: CountEntitiesUpdatedSince :one
+SELECT COUNT(*) FROM entity WHERE updated >= $1
+`
+
+// CountEntitiesUpdatedSince counts the entity rows written at or after a point
+// in time: the rows an initial entity sync in progress has written so far.
+func (q *Queries) CountEntitiesUpdatedSince(ctx context.Context, since pgtype.Timestamptz) (int64, error) {
+	row := q.db.QueryRow(ctx, countEntitiesUpdatedSince, since)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const databaseNow = `-- name: DatabaseNow :one
 SELECT now()::timestamptz
 `
@@ -65,6 +78,43 @@ func (q *Queries) DeleteRule(ctx context.Context, id int64) (string, error) {
 	return language, err
 }
 
+const entityCounts = `-- name: EntityCounts :many
+SELECT language,
+       COUNT(*) FILTER (WHERE usable) AS usable,
+       COUNT(*) FILTER (WHERE NOT usable) AS unusable
+FROM entity
+GROUP BY language
+ORDER BY language
+`
+
+type EntityCountsRow struct {
+	Language string
+	Usable   int64
+	Unusable int64
+}
+
+// EntityCounts counts the entity rows of each language, the usable ones that
+// are loaded for matching and the unpublished ones kept for a later publish.
+func (q *Queries) EntityCounts(ctx context.Context) ([]EntityCountsRow, error) {
+	rows, err := q.db.Query(ctx, entityCounts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []EntityCountsRow
+	for rows.Next() {
+		var i EntityCountsRow
+		if err := rows.Scan(&i.Language, &i.Usable, &i.Unusable); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getEntity = `-- name: GetEntity :one
 SELECT uuid, type, language, title, names, description, usable, updated
 FROM entity
@@ -116,6 +166,25 @@ func (q *Queries) GetEntry(ctx context.Context, arg GetEntryParams) (Entry, erro
 	return i, err
 }
 
+const getJobLock = `-- name: GetJobLock :one
+SELECT holder, touched, iteration FROM job_lock WHERE name = $1
+`
+
+type GetJobLockRow struct {
+	Holder    string
+	Touched   pgtype.Timestamptz
+	Iteration int64
+}
+
+// GetJobLock reads a job lock: which replica holds it and when the holder
+// last renewed it.
+func (q *Queries) GetJobLock(ctx context.Context, name string) (GetJobLockRow, error) {
+	row := q.db.QueryRow(ctx, getJobLock, name)
+	var i GetJobLockRow
+	err := row.Scan(&i.Holder, &i.Touched, &i.Iteration)
+	return i, err
+}
+
 const getLastEventID = `-- name: GetLastEventID :one
 SELECT COALESCE(MAX(id), 0)::bigint AS id FROM eventlog
 `
@@ -162,6 +231,19 @@ func (q *Queries) GetSyncState(ctx context.Context, name string) ([]byte, error)
 	var data []byte
 	err := row.Scan(&data)
 	return data, err
+}
+
+const getSyncStateRow = `-- name: GetSyncStateRow :one
+SELECT name, data, updated FROM sync_state WHERE name = $1
+`
+
+// GetSyncStateRow reads a sync_state row with the time it was last written,
+// for the entity sync status page.
+func (q *Queries) GetSyncStateRow(ctx context.Context, name string) (SyncState, error) {
+	row := q.db.QueryRow(ctx, getSyncStateRow, name)
+	var i SyncState
+	err := row.Scan(&i.Name, &i.Data, &i.Updated)
+	return i, err
 }
 
 const insertEvent = `-- name: InsertEvent :one

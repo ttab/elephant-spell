@@ -109,6 +109,12 @@ for the old behaviour. See
 [hunspell handle pools](docs/observability.md#hunspell-handle-pools) for the
 new `spell_hunspell_*` metrics.
 
+**Build (arm64 images):** the release image is now published for
+`linux/arm64` as well as `linux/amd64`, under the same tag. The build stage
+cross-compiles on the builder's platform, with the target's `libhunspell-dev`
+from Debian multiarch and a gcc for the target, so the arm64 build does not
+run under emulation.
+
 **Migrations:**
 
 - `schema/008_entry_status.sql` sets every `entry` and `rule` status other

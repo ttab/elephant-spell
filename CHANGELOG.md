@@ -4,7 +4,7 @@ Everything from v1.0.0 forward is documented here; the releases before it are
 in the git history only. Entries are derived from the release tags, and the
 linked PRs hold the detail.
 
-## [v1.8.0] - Unreleased
+## [v1.8.0] - 2026-12-14
 
 **Behaviour change (entities in `Text`):** a name of a person, place or
 organisation known in the repository, found with its exact casing, is now

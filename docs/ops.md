@@ -309,7 +309,7 @@ The `custom_dictionary` check is required: it passes once the `entry_updater` ha
 ## What to watch, in order
 
 1. **`pg_fanout_eventlog_poll_saved_streak`** — the only signal that a replica's dictionary is going stale, and the failure most likely to be reported as "spellcheck is wrong" rather than as an outage.
-2. **`rpc_responses_total{code="internal"}`** — the service failing on the request path. Everything else here is about freshness; this is about working at all.
+2. **`rpc_protocol_responses_total{code="internal"}`** — the service failing on the request path. Everything else here is about freshness; this is about working at all.
 3. **`sum(pg_job_lock_held{name="eventlog-prune"})`** — should be exactly 1. Zero is slow-burning and nothing else will tell you. With the entity sync on, the same holds for `name="entity-sync"`.
 4. **`spell_entity_sync_events_total{outcome="denied"}`** — any rate is the service account being refused, and the sync mirroring nothing while looking healthy.
 5. **`task_restarts_total`** and pod restarts together — every task is `Required`, so a divergence between the two is a crash that was not a clean task exit.
